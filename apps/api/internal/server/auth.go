@@ -23,6 +23,10 @@ func principalFrom(ctx context.Context) (Principal, bool) {
 func oidcAuthentication(verifier TokenVerifier) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Identity-dependent responses, including errors, must not survive
+			// logout or be reused for another developer by an intermediary.
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Add("Vary", "Authorization")
 			header := r.Header.Get("Authorization")
 			if !strings.HasPrefix(header, "Bearer ") {
 				w.Header().Set("WWW-Authenticate", "Bearer")
@@ -69,7 +73,19 @@ func (s *Server) authorizedProject(w http.ResponseWriter, r *http.Request, write
 		role = "member"
 	}
 	var exists bool
-	err := s.Pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM project_memberships m JOIN developer_identities d ON d.id=m.developer_id WHERE m.project_id=$1 AND d.issuer=$2 AND d.subject=$3 AND CASE WHEN $4='member' THEN m.role IN ('owner','member') ELSE true END)`, id, p.Issuer, p.Subject, role).Scan(&exists)
+	tx, err := s.Pool.Begin(r.Context())
+	if err != nil {
+		problem(w, 503, "cannot verify project authorization")
+		return "", false
+	}
+	defer tx.Rollback(r.Context())
+	developer, err := s.identity(r.Context(), tx, p)
+	if err == nil {
+		err = setDeveloper(r.Context(), tx, developer)
+	}
+	if err == nil {
+		err = tx.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM project_memberships m WHERE m.project_id=$1 AND m.developer_id=$2 AND CASE WHEN $3='member' THEN m.role IN ('owner','member') ELSE true END)`, id, developer, role).Scan(&exists)
+	}
 	if err != nil {
 		problem(w, 503, "cannot verify project authorization")
 		return "", false

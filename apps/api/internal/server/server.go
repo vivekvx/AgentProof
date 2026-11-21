@@ -59,7 +59,10 @@ type Server struct {
 	Pool        *pgxpool.Pool
 	Starter     Starter
 	BearerToken string
-	RequireAuth bool
+	// HostedSessionSigningKey is an internal service key, separate from the
+	// local operator token and project API credentials.
+	HostedSessionSigningKey string
+	RequireAuth             bool
 	// HostedAuth is nil in the self-hosted preview. When set, only verified OIDC
 	// identities may use the control plane; the operator bearer is not accepted.
 	HostedAuth TokenVerifier
@@ -156,6 +159,9 @@ func ValidateListenSecurity(address, token string) error {
 	}
 	if len(token) < 32 {
 		return errors.New("API listen requires AGENTPROOF_API_TOKEN with at least 32 characters")
+	}
+	if strings.HasPrefix(token, "apc_v1_") {
+		return errors.New("project credential cannot be configured as the local operator token")
 	}
 	return nil
 }
@@ -288,6 +294,9 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, runs)
 }
 func (s *Server) Dispatch(ctx context.Context) {
+	if s.HostedAuth != nil {
+		return // Legacy runs have no hosted ownership or developer endpoint.
+	}
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	for {

@@ -17,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"go.temporal.io/sdk/client"
 )
 
@@ -138,10 +139,15 @@ func (s *Server) createExternalSession(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusServiceUnavailable, "cannot read external trial")
 		return
 	}
-	if _, _, ok := s.hostedEvaluationAccess(w, r, evaluationID, true); !ok {
+	_, developerID, authorized := s.hostedEvaluationAccess(w, r, evaluationID, true)
+	if !authorized {
 		return
 	}
-	if len(s.BearerToken) < 32 {
+	signingKey := s.BearerToken
+	if s.HostedAuth != nil {
+		signingKey = s.HostedSessionSigningKey
+	}
+	if len(signingKey) < 32 {
 		problem(w, http.StatusServiceUnavailable, "external session issuance requires a configured service credential")
 		return
 	}
@@ -157,11 +163,44 @@ func (s *Server) createExternalSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	deadline := task.DeadlineUnixMS
-	mac := hmac.New(sha256.New, []byte(s.BearerToken))
+	mac := hmac.New(sha256.New, []byte(signingKey))
 	_, _ = mac.Write([]byte(fmt.Sprintf("agentproof-session-v1:%s:%s:%d:%d", evaluationID, trialID, task.Attempt, deadline)))
+	if s.HostedAuth != nil {
+		_, _ = mac.Write([]byte(":developer:" + developerID))
+	}
 	credential := hex.EncodeToString(mac.Sum(nil))
 	digest := sha256.Sum256([]byte(credential))
-	result, err := s.Pool.Exec(ctx, "UPDATE benchmark_external_sessions SET credential_hash=$1 WHERE trial_id=$2 AND evaluation_id=$3 AND attempt=$4 AND state='waiting' AND expires_at>now()", hex.EncodeToString(digest[:]), trialID, evaluationID, task.Attempt)
+	var result pgconn.CommandTag
+	if s.HostedAuth != nil {
+		keyDigest, valid := credentialDigest(r.Header.Get("X-AgentProof-Project-Credential"))
+		if !valid {
+			problem(w, 401, "project credential required")
+			return
+		}
+		tx, txErr := s.Pool.Begin(ctx)
+		if txErr != nil {
+			problem(w, 503, "cannot issue external session")
+			return
+		}
+		defer tx.Rollback(ctx)
+		if txErr = setDeveloper(ctx, tx, developerID); txErr != nil {
+			problem(w, 503, "cannot issue external session")
+			return
+		}
+		var keyID string
+		txErr = tx.QueryRow(ctx, "SELECT issue_project_credential_binding($1,$2,$3)", evaluationID, developerID, keyDigest).Scan(&keyID)
+		if txErr != nil {
+			problem(w, 401, "invalid project credential")
+			return
+		}
+		result, txErr = tx.Exec(ctx, "UPDATE benchmark_external_sessions SET credential_hash=$1,issued_by=$5,project_credential_id=$6 WHERE trial_id=$2 AND evaluation_id=$3 AND attempt=$4 AND state='waiting' AND expires_at>now()", hex.EncodeToString(digest[:]), trialID, evaluationID, task.Attempt, developerID, keyID)
+		if txErr == nil && result.RowsAffected() == 1 {
+			txErr = tx.Commit(ctx)
+		}
+		err = txErr
+	} else {
+		result, err = s.Pool.Exec(ctx, "UPDATE benchmark_external_sessions SET credential_hash=$1,issued_by=nullif($5,'')::uuid WHERE trial_id=$2 AND evaluation_id=$3 AND attempt=$4 AND state='waiting' AND expires_at>now()", hex.EncodeToString(digest[:]), trialID, evaluationID, task.Attempt, developerID)
+	}
 	if err != nil || result.RowsAffected() != 1 {
 		problem(w, http.StatusGone, "external session expired or closed")
 		return
@@ -242,7 +281,29 @@ func (s *Server) authenticateExternalSession(w http.ResponseWriter, r *http.Requ
 		problem(w, http.StatusGone, "external session is closed")
 		return "", 0, false
 	}
+	if !s.externalMembershipAllowed(w, r, trialID) {
+		return "", 0, false
+	}
+	if _, ok := s.projectCredentialForSession(w, r, trialID); !ok {
+		return "", 0, false
+	}
 	return evaluationID, attempt, true
+}
+
+func (s *Server) externalMembershipAllowed(w http.ResponseWriter, r *http.Request, trialID string) bool {
+	if s.HostedAuth == nil {
+		return true
+	}
+	var active bool
+	if err := s.Pool.QueryRow(r.Context(), "SELECT external_membership_active($1)", trialID).Scan(&active); err != nil {
+		problem(w, http.StatusServiceUnavailable, "cannot verify session membership")
+		return false
+	}
+	if !active {
+		problem(w, http.StatusForbidden, "session membership revoked")
+		return false
+	}
+	return true
 }
 
 func parseExternalArguments(raw map[string]json.RawMessage) (map[string]any, error) {
@@ -528,6 +589,12 @@ func (s *Server) externalResult(w http.ResponseWriter, r *http.Request) {
 	}
 	if !externalResultReadable(expires, time.Now()) {
 		problem(w, http.StatusGone, "external result credential expired")
+		return
+	}
+	if !s.externalMembershipAllowed(w, r, trialID) {
+		return
+	}
+	if _, ok := s.projectCredentialForSession(w, r, trialID); !ok {
 		return
 	}
 	var result json.RawMessage

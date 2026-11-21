@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -33,12 +34,21 @@ func run() error {
 	listenAddress := env("API_ADDRESS", "127.0.0.1:8080")
 	apiToken := os.Getenv("AGENTPROOF_API_TOKEN")
 	hostedMode := os.Getenv("AGENTPROOF_AUTH_MODE") == "oidc"
+	if mode := os.Getenv("AGENTPROOF_AUTH_MODE"); mode != "" && mode != "local" && mode != "oidc" {
+		return errors.New("unsupported authentication mode")
+	}
 	if !hostedMode {
 		if err := server.ValidateListenSecurity(listenAddress, apiToken); err != nil {
 			return err
 		}
-	} else if os.Getenv("AGENTPROOF_OIDC_ISSUER") == "" || os.Getenv("AGENTPROOF_OIDC_CLIENT_ID") == "" {
-		return errors.New("OIDC mode requires AGENTPROOF_OIDC_ISSUER and AGENTPROOF_OIDC_CLIENT_ID")
+	} else if os.Getenv("AGENTPROOF_OIDC_ISSUER") == "" || os.Getenv("AGENTPROOF_OIDC_API_AUDIENCE") == "" {
+		return errors.New("OIDC mode requires AGENTPROOF_OIDC_ISSUER and AGENTPROOF_OIDC_API_AUDIENCE")
+	} else if len(os.Getenv("AGENTPROOF_HOSTED_SESSION_SIGNING_KEY")) < 32 {
+		return errors.New("OIDC mode requires AGENTPROOF_HOSTED_SESSION_SIGNING_KEY with at least 32 characters")
+	} else if strings.HasPrefix(os.Getenv("AGENTPROOF_HOSTED_SESSION_SIGNING_KEY"), "apc_v1_") {
+		return errors.New("project credential cannot be configured as the hosted session signing key")
+	} else if apiToken != "" && apiToken == os.Getenv("AGENTPROOF_HOSTED_SESSION_SIGNING_KEY") {
+		return errors.New("hosted session signing key must differ from the local operator token")
 	}
 	options := []sdktrace.TracerProviderOption{sdktrace.WithResource(resource.NewWithAttributes("", attribute.String("service.name", "agentproof-api")))}
 	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" {
@@ -73,7 +83,12 @@ func run() error {
 	defer temporal.Close()
 	api := &server.Server{Pool: pool, Starter: server.TemporalStarter{Client: temporal}, BearerToken: apiToken, RequireAuth: true}
 	if hostedMode {
-		issuer, clientID := os.Getenv("AGENTPROOF_OIDC_ISSUER"), os.Getenv("AGENTPROOF_OIDC_CLIENT_ID")
+		api.HostedSessionSigningKey = os.Getenv("AGENTPROOF_HOSTED_SESSION_SIGNING_KEY")
+		var unsafe bool
+		if err := pool.QueryRow(ctx, `SELECT r.rolsuper OR r.rolbypassrls OR c.relowner=r.oid FROM pg_roles r CROSS JOIN pg_class c WHERE r.rolname=current_user AND c.oid='benchmark_evaluation_projects'::regclass`).Scan(&unsafe); err != nil || unsafe {
+			return errors.New("hosted API requires a non-owner NOBYPASSRLS runtime role")
+		}
+		issuer, clientID := os.Getenv("AGENTPROOF_OIDC_ISSUER"), os.Getenv("AGENTPROOF_OIDC_API_AUDIENCE")
 		verifier, verifyErr := server.NewOIDCVerifier(ctx, issuer, clientID)
 		if verifyErr != nil {
 			return verifyErr
@@ -82,7 +97,9 @@ func run() error {
 	}
 	go api.Dispatch(ctx)
 	go api.DispatchBenchmarks(ctx)
-	go api.ExpireStudies(ctx)
+	if !hostedMode {
+		go api.ExpireStudies(ctx)
+	}
 	httpServer := &http.Server{Addr: listenAddress, Handler: api.Routes(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	go func() {
 		<-ctx.Done()

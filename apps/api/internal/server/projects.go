@@ -15,6 +15,10 @@ import (
 func (s *Server) projectRoutes(r chi.Router) {
 	r.Post("/api/v2/projects", s.createProject)
 	r.Get("/api/v2/projects", s.listProjects)
+	r.Post("/api/v2/projects/{id}/credentials", s.createProjectCredential)
+	r.Get("/api/v2/projects/{id}/credentials", s.listProjectCredentials)
+	r.Delete("/api/v2/projects/{id}/credentials/{credentialID}", s.revokeProjectCredential)
+	r.Post("/api/v2/projects/{id}/credentials/{credentialID}/rotate", s.rotateProjectCredential)
 }
 func projectInput(w http.ResponseWriter, r *http.Request) (string, error) {
 	r.Body = http.MaxBytesReader(w, r.Body, 4096)
@@ -112,7 +116,7 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 		problem(w, 503, "cannot read projects")
 		return
 	}
-	rows, err := tx.Query(r.Context(), "SELECT p.id,p.name,m.role FROM projects p JOIN project_memberships m ON m.project_id=p.id ORDER BY p.created_at DESC")
+	rows, err := tx.Query(r.Context(), "SELECT p.id,p.name,m.role FROM projects p JOIN project_memberships m ON m.project_id=p.id WHERE m.developer_id=$1 ORDER BY p.created_at DESC", developer)
 	if err != nil {
 		problem(w, 503, "cannot read projects")
 		return
@@ -169,7 +173,7 @@ func (s *Server) hostedEvaluationAccess(w http.ResponseWriter, r *http.Request, 
 	if write {
 		roleCheck = "m.role IN ('owner','member')"
 	}
-	err = tx.QueryRow(r.Context(), "SELECT EXISTS(SELECT 1 FROM benchmark_evaluation_projects e JOIN project_memberships m ON m.project_id=e.project_id WHERE e.evaluation_id=$1 AND e.project_id=$2 AND "+roleCheck+")", evaluationID, projectID).Scan(&allowed)
+	err = tx.QueryRow(r.Context(), "SELECT EXISTS(SELECT 1 FROM benchmark_evaluation_projects e JOIN project_memberships m ON m.project_id=e.project_id WHERE e.evaluation_id=$1 AND e.project_id=$2 AND m.developer_id=$3 AND "+roleCheck+")", evaluationID, projectID, developer).Scan(&allowed)
 	if err != nil || !allowed {
 		problem(w, http.StatusNotFound, "evaluation not found")
 		return "", "", false

@@ -310,6 +310,10 @@ func (s *Server) createBenchmark(w http.ResponseWriter, r *http.Request) {
 			problem(w, 400, "project selector required")
 			return
 		}
+		// Denied creation must not publish assets or reserve admission/idempotency state.
+		if _, allowed := s.authorizedProject(w, r, true); !allowed {
+			return
+		}
 		_ = p // identity is created in the evaluation transaction below.
 	}
 	input, err := decodeBenchmark(w, r)
@@ -746,7 +750,11 @@ func (s *Server) DispatchBenchmarks(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			rows, err := s.Pool.Query(ctx, "SELECT id,manifest->>'traceparent' FROM benchmark_evaluations WHERE status='queued' ORDER BY created_at LIMIT 100")
+			query := "SELECT id,manifest->>'traceparent' FROM benchmark_evaluations WHERE status='queued' ORDER BY created_at LIMIT 100"
+			if s.HostedAuth != nil {
+				query = "SELECT e.id,e.manifest->>'traceparent' FROM benchmark_evaluations e WHERE e.status='queued' AND EXISTS (SELECT 1 FROM execution_ownership(e.id,false) ownership WHERE ownership.project_id IS NOT NULL AND ownership.project_id <> '00000000-0000-0000-0000-000000000002'::uuid) ORDER BY e.created_at LIMIT 100"
+			}
+			rows, err := s.Pool.Query(ctx, query)
 			if err != nil {
 				continue
 			}

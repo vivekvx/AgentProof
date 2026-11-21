@@ -21,6 +21,11 @@ type testOIDCVerifier struct {
 }
 type tokenVerifier map[string]Principal
 
+func TestHostedLegacyDispatcherDisabled(t *testing.T) {
+	// No pool or workflow starter: hosted mode must return before touching either.
+	(&Server{HostedAuth: testOIDCVerifier{}}).Dispatch(context.Background())
+}
+
 func (v tokenVerifier) Verify(_ context.Context, token string) (Principal, error) {
 	p, ok := v[token]
 	if !ok {
@@ -108,7 +113,7 @@ func TestHostedModeDisablesUnscopedLegacyRoutes(t *testing.T) {
 	handler := (&Server{HostedAuth: testOIDCVerifier{principal: Principal{Issuer: "https://issuer.test", Subject: "developer"}}}).Routes()
 	for _, path := range []string{"/api/v1/runs", "/api/v2/studies", "/api/v2/comparisons"} {
 		request := httptest.NewRequest(http.MethodGet, path, nil)
-		request.Header.Set("Authorization", "Bearer signed-token")
+		request.Header.Set("Authorization", "Bearer "+"signed-token")
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
 		if response.Code != http.StatusNotFound {
@@ -127,6 +132,7 @@ func TestValidateListenSecurity(t *testing.T) {
 		{"[::1]:8080", "", false},
 		{"localhost:8080", "", false},
 		{"127.0.0.1:8080", strings.Repeat("x", 32), true},
+		{"127.0.0.1:8080", "apc_v1_" + strings.Repeat("A", 43), false},
 		{"0.0.0.0:8080", "", false},
 		{":8080", "", false},
 		{"0.0.0.0:8080", strings.Repeat("x", 31), false},
