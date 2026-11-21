@@ -36,11 +36,11 @@ func TestOIDCVerifierAcceptsOnlySignedCurrentAudienceToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	sign := func(audience string, expires time.Time) string {
-		signer, e := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, (&jose.SignerOptions{}).WithHeader(jose.HeaderKey("kid"), "test-key"))
+		signer, e := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, (&jose.SignerOptions{}).WithType("at+jwt").WithHeader(jose.HeaderKey("kid"), "test-key"))
 		if e != nil {
 			t.Fatal(e)
 		}
-		raw, e := signer.Sign([]byte(`{"iss":"` + issuer + `","sub":"developer-a","aud":"` + audience + `","exp":` + jsonNumber(expires.Unix()) + `}`))
+		raw, e := signer.Sign([]byte(`{"iss":"` + issuer + `","sub":"developer-a","scope":"agentproof:api","aud":"` + audience + `","exp":` + jsonNumber(expires.Unix()) + `}`))
 		if e != nil {
 			t.Fatal(e)
 		}
