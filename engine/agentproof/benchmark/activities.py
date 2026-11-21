@@ -26,10 +26,12 @@ from .external_sessions import (
     load_authorized,
     terminate_waiting,
 )
+from .ownership import ownership_guard
 from .simulator import ARGUMENTS, OrderSimulator, ReplayMismatch
 
 
 @activity.defn(name="benchmark_plan")
+@ownership_guard
 async def benchmark_plan(evaluation_id: str) -> list[str]:
     try:
         return await asyncio.to_thread(plan, evaluation_id)
@@ -42,6 +44,7 @@ async def benchmark_plan(evaluation_id: str) -> list[str]:
 
 
 @activity.defn(name="benchmark_trial")
+@ownership_guard
 async def benchmark_trial(trial_id: str) -> dict:
     info = activity.info()
     identifiers = {
@@ -112,17 +115,20 @@ async def benchmark_trial(trial_id: str) -> dict:
 
 
 @activity.defn(name="benchmark_execution_mode")
+@ownership_guard
 async def benchmark_execution_mode(trial_id: str) -> str:
     return await asyncio.to_thread(execution_mode, trial_id)
 
 
 @activity.defn(name="benchmark_external_wait")
+@ownership_guard
 async def benchmark_external_wait(trial_id: str) -> dict:
     info = activity.info()
     return await asyncio.to_thread(prepare_external_trial, trial_id, info.attempt)
 
 
 @activity.defn(name="benchmark_external_complete")
+@ownership_guard
 async def benchmark_external_complete(payload: dict) -> dict:
     required = {
         "run_id",
@@ -137,6 +143,10 @@ async def benchmark_external_complete(payload: dict) -> dict:
     def persist():
         with connect() as conn:
             session = load_authorized(conn, payload["trial_id"], payload["attempt"])
+            if not conn.execute(
+                "SELECT external_project_credential_active(%s)", (payload["trial_id"],)
+            ).fetchone()[0]:
+                raise SessionError("project credential revoked")
             if str(session.evaluation_id) != payload["run_id"]:
                 raise ValueError("external run identity mismatch")
             if session.state != "waiting":
@@ -175,6 +185,7 @@ async def benchmark_external_complete(payload: dict) -> dict:
 
 
 @activity.defn(name="benchmark_external_tool")
+@ownership_guard
 async def benchmark_external_tool(payload: dict) -> dict:
     required = {
         "schema_version",
@@ -206,6 +217,15 @@ async def benchmark_external_tool(payload: dict) -> dict:
         try:
             with connect() as conn, conn.transaction():
                 session = load_authorized(conn, payload["trial_id"], payload["attempt"])
+                if not conn.execute(
+                    "SELECT external_membership_active(%s)", (payload["trial_id"],)
+                ).fetchone()[0]:
+                    return external_tool_error(payload, "unauthorized")
+                if not conn.execute(
+                    "SELECT external_project_credential_active(%s)",
+                    (payload["trial_id"],),
+                ).fetchone()[0]:
+                    return external_tool_error(payload, "unauthorized")
                 if str(session.evaluation_id) != payload["run_id"]:
                     return external_tool_error(payload, "unauthorized")
                 row = conn.execute(
@@ -281,6 +301,7 @@ async def benchmark_external_tool(payload: dict) -> dict:
 
 
 @activity.defn(name="benchmark_external_cancel")
+@ownership_guard
 async def benchmark_external_cancel(payload: dict) -> dict:
     if set(payload) != {"run_id", "trial_id", "attempt"}:
         raise ApplicationError("invalid external cancellation", non_retryable=True)
@@ -289,6 +310,11 @@ async def benchmark_external_cancel(payload: dict) -> dict:
         try:
             with connect() as conn, conn.transaction():
                 session = load_authorized(conn, payload["trial_id"], payload["attempt"])
+                if not conn.execute(
+                    "SELECT external_project_credential_active(%s)",
+                    (payload["trial_id"],),
+                ).fetchone()[0]:
+                    return {"accepted": False, "error_code": "unauthorized"}
                 if str(session.evaluation_id) != payload["run_id"]:
                     return {"accepted": False, "error_code": "unauthorized"}
                 cancelled = cancel_authorized(
@@ -347,6 +373,7 @@ def external_tool_result(payload, response):
 
 
 @activity.defn(name="benchmark_external_finalize")
+@ownership_guard
 async def benchmark_external_finalize(payload: dict) -> dict:
     return await asyncio.to_thread(
         finalize_external_trial,
@@ -357,6 +384,7 @@ async def benchmark_external_finalize(payload: dict) -> dict:
 
 
 @activity.defn(name="benchmark_external_terminal")
+@ownership_guard
 async def benchmark_external_terminal(payload: dict) -> dict:
     if set(payload) != {"trial_id", "attempt", "state"}:
         raise ApplicationError("invalid external terminal request", non_retryable=True)
@@ -372,6 +400,7 @@ async def benchmark_external_terminal(payload: dict) -> dict:
 
 
 @activity.defn(name="benchmark_fail_trial")
+@ownership_guard
 async def benchmark_fail_trial(data: dict) -> dict:
     try:
         return await asyncio.to_thread(fail_trial, **data)
@@ -384,6 +413,7 @@ async def benchmark_fail_trial(data: dict) -> dict:
 
 
 @activity.defn(name="benchmark_finalize")
+@ownership_guard
 async def benchmark_finalize(data: dict) -> dict:
     try:
         return await asyncio.to_thread(finalize, **data)

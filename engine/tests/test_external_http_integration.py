@@ -285,7 +285,7 @@ async def test_external_http_bridge_end_to_end(
                 first,
                 scoped_headers(credential),
             )
-            assert status == 503 and unavailable["error_code"] == "unavailable", (
+            assert status == 503 and unavailable.get("error_code") == "unavailable", (
                 unavailable
             )
             changed = {**first, "arguments": {"order_id": "order-002"}}
