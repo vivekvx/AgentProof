@@ -95,6 +95,69 @@ session, restart persistence, bundle export, verification, and replay. The
 short session profile is only for this check; keep normal developer sessions at
 an intentional duration.
 
+## Local hosted-authentication lifecycle test
+
+Release 2A remains incomplete. The opt-in lifecycle test uses a local signed
+issuer, two synthetic developers, the Go HTTP server, a separate Python worker,
+PostgreSQL, Temporal, and the standalone external HTTP agent. Supply a fresh,
+isolated database and Temporal service; it retains its synthetic records:
+
+```sh
+R2A_TEST_ADMIN_URL=postgresql://USER:PASSWORD@127.0.0.1:PORT/FRESH_DATABASE \
+R2A_TEST_TEMPORAL_ADDRESS=127.0.0.1:TEMPORAL_PORT \
+  go test -race ./apps/api/internal/server -run TestHostedTwoDeveloperLifecycle -v -count=1
+```
+
+Hosted API mode requires `AGENTPROOF_AUTH_MODE=oidc`,
+`AGENTPROOF_OIDC_ISSUER`, `AGENTPROOF_OIDC_API_AUDIENCE`, and a private
+`AGENTPROOF_HOSTED_SESSION_SIGNING_KEY` of at least 32 characters. The hosted
+signing key is only for internal trial tokens. It must differ from the local
+operator token and from all project keys.
+The issuer must issue RS256 API access tokens with `typ: at+jwt`, the configured
+API audience, and `agentproof:api` scope. Login ID tokens are rejected. This is
+an API access-token integration, not a browser login flow. The local test issuer
+exists only inside the integration test. Never point the preview dashboard's
+operator-token proxy at hosted mode.
+
+Use a migrated, non-owner, non-superuser, NOBYPASSRLS application role. Set
+`AGENTPROOF_AUTH_MODE=oidc` on the dedicated hosted worker too. Activities derive
+ownership from stored evaluation/trial records and verify the parent workflow
+ID. Evaluation ownership and trial-to-evaluation bindings are immutable. Agent
+requests cannot select their project. Project membership revocation prevents
+further use of issued external sessions.
+
+Project owners can issue and manage `agent:session` keys with a verified API
+access token. These hosted routes are unavailable in local preview mode:
+
+| Method | Path | Result |
+| --- | --- | --- |
+| `POST` | `/api/v2/projects/{project_id}/credentials` | Issue a key. Body: `{"scope":"agent:session","expires_in_seconds":3600}`. The response contains `credential` once. Expiry must be 300 seconds to 30 days. |
+| `GET` | `/api/v2/projects/{project_id}/credentials` | List ID, scope, creation, expiry, revocation, and rotation metadata. No secret or hash. |
+| `DELETE` | `/api/v2/projects/{project_id}/credentials/{credential_id}` | Revoke immediately; repeat is safe and returns the same revocation time. |
+| `POST` | `/api/v2/projects/{project_id}/credentials/{credential_id}/rotate` | Issue a new key and revoke the old key in one transaction. Body matches issue. Only the first successful response contains the new secret. Concurrent or repeated rotation returns 409 with the replacement ID and no secret. If the response was lost, revoke that replacement ID, then issue a fresh key. |
+
+Use `Authorization: Bearer <API access token>` on these control routes. The
+project ID is checked against current owner membership. Store the returned
+secret privately; the database holds only its SHA-256 verifier. The secret
+starts with `apc_v1_`. It cannot authenticate a developer or operator route.
+
+For hosted external-agent calls, send the existing per-trial bearer token **and**
+`X-AgentProof-Project-Credential: <project key>`. Send the same header when the
+authenticated developer issues the session at
+`POST /api/v2/external/sessions/{trial_id}`. The server binds that session to
+the evaluation's stored project and key. An expired or revoked key, lost issuer
+or key creator membership, and a key from another project all stop agent calls.
+The included independent agent accepts an optional `project_credential` in its
+private input envelope and never prints it. Keep the envelope out of browser
+logs and diagnostic files. Local preview agents still need only the trial token.
+
+RLS covers project tables and evaluation mappings. Legacy execution/evidence
+tables still rely on explicit Go authorization and trusted service processes;
+they are not tenant-isolated database capabilities. Hosted studies, comparisons,
+v1 runs, evaluation cancellation, and export routes remain unavailable. A browser
+login flow, authorized export, deployment controls,
+and a complete original R2A acceptance run remain outstanding.
+
 ## Benchmarks
 
 Open the dashboard and select **Benchmarks**.
@@ -923,9 +986,11 @@ does not accept external agents or provide an adversarial process sandbox.
 
 ## Scope
 
-This is a local development slice. It has no authentication, tenant isolation,
-external uploads, Kubernetes, Kafka, or billing. Services bind to loopback by default.
-Use the committed dependency locks for reproducible installs.
+The supported preview is a local, single-tenant installation protected by its
+operator control token. The opt-in Release 2A test exercises authenticated project
+isolation; the hosted beta remains incomplete. There are no external uploads,
+Kubernetes, Kafka, or billing. Services bind to loopback by default. Use the
+committed dependency locks for reproducible installs.
 
 ## Source inventory
 
