@@ -15,8 +15,10 @@ import urllib.request
 from uuid import uuid4
 
 
-def call(base, path, credential, method="GET", body=None):
+def call(base, path, credential, method="GET", body=None, project_credential=None):
     headers = {"Authorization": f"Bearer {credential}"}
+    if project_credential is not None:
+        headers["X-AgentProof-Project-Credential"] = project_credential
     data = None if body is None else json.dumps(body).encode()
     if data is not None:
         headers["Content-Type"] = "application/json"
@@ -32,6 +34,7 @@ def call(base, path, credential, method="GET", body=None):
 
 def run(config):
     task, credential = config["task"], config["credential"]
+    project_credential = config.get("project_credential")
     base = (
         config.get("base_url") or os.environ["AGENTPROOF_EXTERNAL_BASE_URL"]
     ).rstrip("/")
@@ -61,6 +64,7 @@ def run(config):
                 "tool": name,
                 "arguments": arguments,
             },
+            project_credential,
         )
 
     # This reference behavior is intentionally small. A real agent should make
@@ -92,12 +96,13 @@ def run(config):
             "last_sequence": sequence,
             "resolution": resolution,
         },
+        project_credential,
     )
     if status != 202:
         raise RuntimeError(f"completion rejected: {result}")
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
-        status, result = call(base, f"/agent/v1/sessions/{trial_id}", credential)
+        status, result = call(base, f"/agent/v1/sessions/{trial_id}", credential, project_credential=project_credential)
         if status == 200 and result.get("trial_status") == "completed":
             evaluation = result.get("result") or {}
             return {
