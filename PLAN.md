@@ -756,3 +756,47 @@ local workload and recovery results.
   OIDC identity, project ownership, scoped credentials, and authorization tests
   without changing the local single-tenant preview. This milestone is separate
   from T01–T19 and does not make a hosted-beta or public-deployment claim.
+  - Verified locally: two separately signed synthetic identities completed
+    external-agent evaluations through Go, Temporal, Python, the broker,
+    simulator, and evaluator with PASS and trusted events. Cross-project
+    evaluation/trial/session reads and tool credentials were rejected; the
+    trusted effect count stayed at two. Worker restart and repeat execution
+    preserved the stored ownership and terminal results.
+  - Added immutable evaluation ownership and trial-parent guards, qualified
+    mapping RLS policies, transaction-local developer context, and activity
+    checks against the stored binding and Temporal workflow identity.
+  - API authentication now requires typed, scoped API access tokens with a
+    separate API audience; login ID tokens are rejected. Legacy execution
+    tables are not covered by project RLS. Project owners can now issue,
+    list metadata, revoke, and rotate `agent:session` keys. Hosted agents must
+    present both a project key and a trial token; active-key and current
+    membership checks guard broker effects. A real two-developer run covered
+    concurrent rotation, revocation, expiry, cross-project denial, and API
+    restart while preserving two PASS verdicts and two trusted effects.
+    The original R2A milestone stays open: browser login, authorized export, and
+    remaining original acceptance paths are not complete. Hosted unfinished
+    endpoints remain disabled. T11, T14, T18, and T19 stay open.
+  - Master specification restored verbatim from
+    `/Users/vivek/Downloads/agentproof_codex_master_spec.md` to
+    `.local/specs/agentproof_codex_master_spec.md`; all 200 lines read.
+    Both copies have SHA-256
+    `7a7d61fc95fd558bd6a3234803bb5b33928d98a55b76c8e642fb8b1e00196396`.
+    Gate 0 is PARTIAL (prior stack verification is not a current rerun).
+    Gate 1A is PARTIAL: `apps/api/internal/server/auth.go` now sends
+    `Cache-Control: no-store` and `Vary: Authorization` for authenticated
+    responses and authentication errors. `auth_cache_test.go` verifies missing,
+    invalid, accepted, and downstream-error responses, and that an unverified
+    cookie cannot authorize a request. Focused Go race run passed three tests
+    (four cache subcases), exit 0:
+    `go test -race ./apps/api/internal/server -run 'TestHostedIdentityResponsesCannotBeCached|TestHostedModeRejectsMissingAndInvalidDeveloperTokens|TestOIDC' -count=1 -v`.
+    `git diff --check` passed. Full-stack/browser acceptance and `make verify`
+    have not been rerun for this change; previous totals are historical evidence.
+  - Exact continuation: implement Gate 1A browser authorization-code login using
+    the existing maintained OIDC verifier and server-side session storage;
+    inspect `oidc.go`, `auth.go`, `server.go`, `cmd/server/main.go`, and the React
+    entry point first. Verify state/nonce/PKCE, callback, secure cookies, CSRF,
+    logout, expiry and re-authentication with a signed synthetic issuer before
+    exposing browser project actions. Then complete Gate 1C authorized export
+    and remaining route checks and Gate 1E UX. Gate 1B retains prior credential
+    evidence; Gates 2–5 are UNTESTED against the master specification. R2A and
+    original task gates remain open. Preserve every existing uncommitted file.
