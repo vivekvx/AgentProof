@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import re
 import uuid
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from agentproof.database import migrate
 from agentproof.telemetry import configure
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from psycopg.conninfo import conninfo_to_dict
 from psycopg.types.json import Jsonb
 from pydantic_ai import models
 
@@ -23,11 +25,30 @@ exporter = InMemorySpanExporter()
 provider.add_span_processor(SimpleSpanProcessor(exporter))
 
 
+def require_test_database(value):
+    """Validate the explicit test target before any test migration or write."""
+    if not value:
+        raise ValueError("TEST_DATABASE_URL must name a dedicated test database")
+    try:
+        name = conninfo_to_dict(value).get("dbname")
+    except psycopg.ProgrammingError as error:
+        raise ValueError("invalid TEST_DATABASE_URL") from error
+    if not name or not re.fullmatch(r"agentproof_test(?:_[a-z0-9]+)*", name):
+        raise ValueError(
+            "TEST_DATABASE_URL must name agentproof_test or its test suffix"
+        )
+    with psycopg.connect(value, connect_timeout=5) as connection:
+        actual = connection.execute("SELECT current_database()").fetchone()[0]
+    if actual != name:
+        raise ValueError("connected database differs from TEST_DATABASE_URL")
+
+
 @pytest.fixture
 def dsn():
     value = os.getenv("TEST_DATABASE_URL")
     if not value:
         pytest.skip("Set TEST_DATABASE_URL to a dedicated test database")
+    require_test_database(value)
     migrate(value)
     return value
 
