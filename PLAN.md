@@ -385,6 +385,7 @@ second evaluation engine. This plan does not authorize new live calls.
   - **Required evidence:** Immutable manifests, all trial slots, state/effect assertions, per-request usage/latency, pricing source/check date, safe provider errors, traces, and full cohort accounting.
   - **Completion condition:** The bounded batch stops at its declared rule. Every slot has a result or explicit missing/pending reason. Claims remain descriptive or inconclusive unless T10's statistical gate is met.
   - **Offline progress (2026-11-11):** The existing slot ledger now has trial bindings and transactionally coupled per-request admission in the model-call journal. Mocked provider tests verify known usage reconciliation; unknown provider outcomes keep their token and cost bounds. An explicit, trusted proof of no generation can record zero usage. Database row locks prevent concurrent workers from consuming the same slot capacity. A known rate limit persists a bounded cooldown across workers. The pinned Groq plan is checked before binding its official slots. The study still has no atomic API scheduling path that binds all eight slots before workflow dispatch, and no authorized live smoke, pricing check, or batch exists. T11 remains open.
+  - **Offline follow-up (2026-11-26):** The current study API atomically binds the frozen plan and all eight trial slots before dispatch; the earlier missing-path statement is superseded. `verify_plan` checked all eight slots and the local profile bytes. Focused experiment and budget tests passed 32/32 with an isolated test database; nine Go study tests passed under `-race` (including two terminal-state subcases). A fresh mocked rate-limit study retained eight INDETERMINATE slots, recorded four provider dispatches and one unknown request, kept the shared cooldown active, and correlated API/worker traces. This made no live Groq request. Current provider pricing, quota, credential availability, explicit spend authorization, live smoke, and bounded batch remain open.
 
 ## 7. Independent external-agent integration
 
@@ -419,6 +420,7 @@ Do not upload or execute arbitrary user code inside the existing worker.
   - **Acceptance tests:** The participant can complete the workflow without hidden chat history, production credentials, or evaluator edits. Their explanation of the failure matches trusted evidence.
   - **Required evidence:** Authorized participant feedback, reproducible steps, run IDs, and resolutions or explicit limits for material blockers.
   - **Completion condition:** One independent developer demonstrates the intended workflow and understands its result. If no participant is available, this gate remains open; internal testing is not a substitute.
+  - **Offline preparation (2026-11-26):** The existing README now gives the participant clean setup inputs, a supported success and meaningful failure task, expected artifacts, observation criteria, and evidence/feedback capture. No participant was contacted or impersonated; consent, execution, and independent interpretation remain open.
 
 ## 8. Security and production readiness
 
@@ -787,7 +789,7 @@ local workload and recovery results.
     reject the main database before connection or migration. The added main
     database metadata is retained; no rollback or snapshot deletion was made.
 
-- [ ] **R2A — Authenticated projects and tenant isolation.** Add hosted-mode
+- [x] **R2A — Authenticated projects and tenant isolation.** Add hosted-mode
   OIDC identity, project ownership, scoped credentials, and authorization tests
   without changing the local single-tenant preview. This milestone is separate
   from T01–T19 and does not make a hosted-beta or public-deployment claim.
@@ -808,9 +810,9 @@ local workload and recovery results.
     membership checks guard broker effects. A real two-developer run covered
     concurrent rotation, revocation, expiry, cross-project denial, and API
     restart while preserving two PASS verdicts and two trusted effects.
-    The original R2A milestone stays open: browser login, authorized export, and
-    remaining original acceptance paths are not complete. Hosted unfinished
-    endpoints remain disabled. T11, T14, T18, and T19 stay open.
+    At that checkpoint, browser login and authorized export were still open;
+    the follow-up below supersedes that status. Hosted unfinished endpoints
+    remain disabled. T11, T14, T18, and T19 stay open.
   - Master specification restored verbatim from
     `/Users/vivek/Downloads/agentproof_codex_master_spec.md` to
     `.local/specs/agentproof_codex_master_spec.md`; all 200 lines read.
@@ -826,12 +828,34 @@ local workload and recovery results.
     `go test -race ./apps/api/internal/server -run 'TestHostedIdentityResponsesCannotBeCached|TestHostedModeRejectsMissingAndInvalidDeveloperTokens|TestOIDC' -count=1 -v`.
     `git diff --check` passed. Full-stack/browser acceptance and `make verify`
     have not been rerun for this change; previous totals are historical evidence.
-  - Exact continuation: implement Gate 1A browser authorization-code login using
-    the existing maintained OIDC verifier and server-side session storage;
-    inspect `oidc.go`, `auth.go`, `server.go`, `cmd/server/main.go`, and the React
-    entry point first. Verify state/nonce/PKCE, callback, secure cookies, CSRF,
-    logout, expiry and re-authentication with a signed synthetic issuer before
-    exposing browser project actions. Then complete Gate 1C authorized export
-    and remaining route checks and Gate 1E UX. Gate 1B retains prior credential
-    evidence; Gates 2–5 are UNTESTED against the master specification. R2A and
-    original task gates remain open. Preserve every existing uncommitted file.
+  - The earlier continuation called for Gate 1A browser code login, Gate 1C
+    authorized export, and Gate 1E browser actions. Their implementation and
+    remaining acceptance work are recorded below. Gate 1B retains its prior
+    credential evidence; Gates 2–5 remain separate future work.
+  - **Current R2A follow-up (2026-11-26):** Hosted browser login now uses the
+    existing OIDC issuer and verifier with single-use state bound to a browser
+    cookie, nonce, PKCE, typed/scoped API access-token validation, opaque
+    PostgreSQL-backed sessions, HttpOnly/SameSite cookies, same-origin CSRF,
+    expiry, re-authentication, and logout. The React app can select/create a
+    project, issue/list/rotate/revoke project keys, inspect owned scorecards and
+    evidence, and download trial and aggregate bundles. The API authorizes
+    exports before and after the existing Python exporter recomputes provenance
+    and scorecards. The hosted route catalog is in README; unsupported hosted
+    routes remain disabled. A signed two-developer real-stack lifecycle with
+    an opt-in Chromium flow passed under `-race`: two separate external agents
+    each achieved PASS, browser login/result/download/logout and cross-project
+    denials worked, and both browser downloads verified and replayed offline.
+    The effect count remained two. A separate signed browser test covered
+    missing auth, wrong audience, CSRF/origin rejection, expiry, and login
+    again. `make verify` passed 802 Python, nine Playwright, and two Node proxy
+    tests with no skips after a local Temporal OOM restart; the first run's 23
+    service-connection failures were not code regressions. The API image built
+    with the Python exporter available. All 16,316 protected baseline row
+    fingerprints across 23 tables remain present. A fresh isolated lifecycle
+    repeated the two-developer browser, export, replay, and cross-project
+    matrix after restarting its PostgreSQL server; it passed under `-race`
+    with two PASS verdicts and two trusted effects. Auth regressions also
+    covered state binding before challenge consumption and a failed logout
+    database write. This closes the local R2A acceptance criteria; hosted
+    deployment is not approved. T11 live execution, T14 participation, T18
+    owner operations, and T19 remain open.

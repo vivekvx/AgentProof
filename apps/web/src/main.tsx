@@ -4,6 +4,7 @@ import { ShieldCheck, Play, ArrowRight, Activity } from "lucide-react";
 import { Button } from "./components/ui/button";
 import "./style.css";
 import { BenchmarkPanel } from "./BenchmarkPanel";
+import { HostedApp, type BrowserSession } from "./HostedApp";
 
 type Event = {
   sequence: number;
@@ -374,8 +375,32 @@ function App() {
     </div>
   );
 }
+function Root() {
+  const [mode,setMode] = useState<"loading"|"local"|"login"|"hosted"|"error">("loading");
+  const [session,setSession] = useState<BrowserSession|null>(null);
+  useEffect(()=>{
+    let active=true;
+    async function refresh() {
+      try {
+        const response=await fetch("/auth/session",{cache:"no-store"});
+        if (!active) return;
+        if (response.status===404) {setMode("local");return}
+        if (response.status===401) {setSession(null);setMode("login");return}
+        if (!response.ok) {setMode("error");return}
+        setSession(await response.json());setMode("hosted");
+      } catch { if(active)setMode("error") }
+    }
+    void refresh(); const timer=setInterval(refresh,30_000);
+    return ()=>{active=false;clearInterval(timer)};
+  },[]);
+  if(mode==="loading") return <p>Checking session…</p>;
+  if(mode==="error") return <main><h1>AgentProof</h1><p role="alert">Session service unavailable. Try again when the API recovers.</p><button onClick={()=>window.location.reload()}>Retry</button></main>;
+  if(mode==="local") return <App/>;
+  if(mode==="login" || !session) return <main><h1>AgentProof</h1><p>Sign in to access your projects and evaluations.</p><a href="/auth/login">Sign in</a></main>;
+  return <HostedApp session={session} onExpired={()=>{setSession(null);setMode("login")}}/>;
+}
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <App />
+    <Root />
   </React.StrictMode>,
 );

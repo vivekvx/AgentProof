@@ -159,6 +159,7 @@ func (s *Server) benchmarkRoutes(r chi.Router) {
 	r.Get("/api/v2/evaluations", s.listBenchmarks)
 	r.Get("/api/v2/evaluations/{id}", s.inspectBenchmark)
 	r.Get("/api/v2/trials/{id}", s.inspectTrial)
+	r.Get("/api/v2/{kind:trials|evaluations}/{id}/export", s.exportBundle)
 	if s.HostedAuth == nil {
 		r.Post("/api/v2/studies", s.createStudy)
 		r.Get("/api/v2/studies/{id}", s.inspectStudy)

@@ -217,13 +217,6 @@ type Comparison = {
     assertion_improvements: string[];
   }[];
 };
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch("/api/v2" + path, init);
-  const value = await response.json();
-  if (!response.ok)
-    throw new Error(value.error || `Request failed (${response.status})`);
-  return value;
-}
 const percent = (v: number | null) =>
   v === null ? "Unavailable" : `${(v * 100).toFixed(1)}%`;
 const ms = (v: number | null) =>
@@ -260,7 +253,31 @@ function RateCard({ title, value, testId }: { title: string; value: Rate; testId
     </div>
   );
 }
-export function BenchmarkPanel() {
+export function BenchmarkPanel({ hosted, projectId, csrfToken, projectKey }: {hosted?: boolean; projectId?: string; csrfToken?: string; projectKey?: string} = {}) {
+  const headers = (path: string, init?: RequestInit) => {
+    const result = new Headers(init?.headers);
+    if (hosted && projectId) result.set("X-AgentProof-Project", projectId);
+    if (hosted && init?.method && init.method !== "GET") result.set("X-AgentProof-CSRF", csrfToken ?? "");
+    if (hosted && path.startsWith("/external/sessions/") && projectKey) result.set("X-AgentProof-Project-Credential", projectKey);
+    return result;
+  };
+  async function api<T>(path: string, init?: RequestInit): Promise<T> {
+    const response = await fetch("/api/v2" + path, {...init, headers: headers(path, init), cache: "no-store"});
+    const value = await response.json();
+    if (!response.ok) throw new Error(value.error || `Request failed (${response.status})`);
+    return value;
+  }
+  async function downloadBundle(kind: "trial" | "evaluation", id: string) {
+    setError("");
+    try {
+      const path = kind === "trial" ? `/trials/${id}/export` : `/evaluations/${id}/export`;
+      const response = await fetch("/api/v2"+path,{headers:headers(path),cache:"no-store"});
+      if (!response.ok) throw new Error((await response.json()).error || `Export failed (${response.status})`);
+      const address = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a"); link.href=address; link.download=`agentproof-${kind}-${id}.json`; link.click();
+      setTimeout(()=>URL.revokeObjectURL(address),60_000);
+    } catch (e) { setError(String(e)); }
+  }
   const [datasets, setDatasets] = useState<Dataset[]>([]),
     [agents, setAgents] = useState<Agent[]>([]),
     [dataset, setDataset] = useState("customer-support@5"),
@@ -296,7 +313,7 @@ export function BenchmarkPanel() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [projectId]);
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -315,7 +332,7 @@ export function BenchmarkPanel() {
       active = false;
       clearTimeout(timer);
     };
-  }, []);
+  }, [projectId]);
   useEffect(() => {
     if (!selected) return;
     let active = true;
@@ -593,6 +610,7 @@ export function BenchmarkPanel() {
                 {badge(evaluation.manifest.agent.id)}
               </div>
               <code data-testid="benchmark-id">{evaluation.id}</code>
+              {metrics && <button className="inspect-button" onClick={() => downloadBundle("evaluation",evaluation.id)}>Download verifiable scorecard</button>}
               <div className="progress-row">
                 <progress
                   max={total || 1}
@@ -763,6 +781,7 @@ export function BenchmarkPanel() {
                       <th>Outcome</th>
                       <th>Failure</th>
                       <th>Evidence</th>
+                      <th>Export</th>
                       {evaluationUsesExternalAgent && <th>Agent session</th>}
                     </tr>
                   </thead>
@@ -793,6 +812,7 @@ export function BenchmarkPanel() {
                               Inspect <ChevronRight size={12} />
                             </button>
                           </td>
+                          <td>{t.result && <button className="inspect-button" onClick={() => downloadBundle("trial",t.id)}>Download trial</button>}</td>
                           {evaluationUsesExternalAgent && (
                             <td>
                               {t.result ? (
@@ -920,7 +940,7 @@ export function BenchmarkPanel() {
           <code>Trace: {detail.result?.trace_id}</code>
         </section>
       )}
-      <section className="panel comparison-panel">
+      {!hosted && <section className="panel comparison-panel">
         <div className="section-label">PAIRED AGENT COMPARISON</div>
         <h2>Find improvements and regressions.</h2>
         <div className="comparison-controls">
@@ -1042,7 +1062,7 @@ export function BenchmarkPanel() {
             ))}
           </div>
         )}
-      </section>
+      </section>}
       <section className="history">
         <div className="section-label">BENCHMARK EVALUATIONS</div>
         {history.length ? (

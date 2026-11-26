@@ -114,10 +114,20 @@ Hosted API mode requires `AGENTPROOF_AUTH_MODE=oidc`,
 signing key is only for internal trial tokens. It must differ from the local
 operator token and from all project keys.
 The issuer must issue RS256 API access tokens with `typ: at+jwt`, the configured
-API audience, and `agentproof:api` scope. Login ID tokens are rejected. This is
-an API access-token integration, not a browser login flow. The local test issuer
-exists only inside the integration test. Never point the preview dashboard's
-operator-token proxy at hosted mode.
+API audience, and `agentproof:api` scope. Login ID tokens are rejected as API
+credentials. The browser flow additionally requires `AGENTPROOF_WEB_ORIGIN`
+(the exact HTTPS browser origin), `AGENTPROOF_OIDC_WEB_CLIENT_ID`, and
+`AGENTPROOF_OIDC_WEB_CLIENT_SECRET`. Register
+`AGENTPROOF_WEB_ORIGIN/auth/callback` at the issuer. The issuer must issue a
+browser ID token for the web client and a separately typed, scoped access
+token for the API audience. The browser uses an authorization code with state,
+nonce, and PKCE. The API stores opaque session digests in PostgreSQL and sends
+an HttpOnly, SameSite=Lax, Secure cookie over HTTPS. Mutating browser requests
+require the same origin and the CSRF token returned by `GET /auth/session`.
+The browser holds this value and any newly issued project key only in memory.
+Run Vite with `AGENTPROOF_AUTH_MODE=oidc` so it never injects the local operator
+token. HTTP browser origins are accepted only for loopback tests. The local
+test issuer exists only inside integration tests.
 
 Use a migrated, non-owner, non-superuser, NOBYPASSRLS application role. Set
 `AGENTPROOF_AUTH_MODE=oidc` on the dedicated hosted worker too. Activities derive
@@ -136,7 +146,8 @@ access token. These hosted routes are unavailable in local preview mode:
 | `DELETE` | `/api/v2/projects/{project_id}/credentials/{credential_id}` | Revoke immediately; repeat is safe and returns the same revocation time. |
 | `POST` | `/api/v2/projects/{project_id}/credentials/{credential_id}/rotate` | Issue a new key and revoke the old key in one transaction. Body matches issue. Only the first successful response contains the new secret. Concurrent or repeated rotation returns 409 with the replacement ID and no secret. If the response was lost, revoke that replacement ID, then issue a fresh key. |
 
-Use `Authorization: Bearer <API access token>` on these control routes. The
+Use `Authorization: Bearer <API access token>` on these control routes from an
+external control client, or the hosted browser session and CSRF header. The
 project ID is checked against current owner membership. Store the returned
 secret privately; the database holds only its SHA-256 verifier. The secret
 starts with `apc_v1_`. It cannot authenticate a developer or operator route.
@@ -154,9 +165,26 @@ logs and diagnostic files. Local preview agents still need only the trial token.
 RLS covers project tables and evaluation mappings. Legacy execution/evidence
 tables still rely on explicit Go authorization and trusted service processes;
 they are not tenant-isolated database capabilities. Hosted studies, comparisons,
-v1 runs, evaluation cancellation, and export routes remain unavailable. A browser
-login flow, authorized export, deployment controls,
-and a complete original R2A acceptance run remain outstanding.
+v1 runs, and evaluation cancellation remain unavailable. Authorized
+`GET /api/v2/trials/{id}/export` and
+`GET /api/v2/evaluations/{id}/export` download the existing versioned evidence
+bundles. Current project membership is checked before and after generation;
+the Python exporter recomputes provenance and aggregate metrics. Run
+`python -m agentproof.bundle verify BUNDLE` and `replay BUNDLE` with the
+matching installed source to check them offline. Browser login and export are
+locally verified; hosted deployment controls remain open.
+
+Hosted route authority is explicit:
+
+| Route family | Hosted authority |
+| --- | --- |
+| `/auth/login`, `/auth/callback`, `/auth/session`, `/auth/logout` | Browser OIDC challenge, server session, and same-origin CSRF-protected logout. |
+| `/healthz`, `/api/v2/datasets`, `/api/v2/agents` | Verified developer API token or browser session. No project fixture or private trial response. |
+| `/api/v2/projects` | Verified developer; project creation and own membership list. |
+| `/api/v2/projects/{id}/credentials...` | Current project owner; secret displayed only on create or successful rotation. |
+| `/api/v2/evaluations...`, `/api/v2/trials...`, `/api/v2/external/sessions...` | Current selected-project membership and stored evaluation/trial ownership; writes require member or owner role. Exports recheck membership after generation. |
+| `/agent/v1/sessions...` | Trial-scoped session token and active project key, checked against stored trial/project binding. |
+| `/api/v1/runs...`, `/api/v2/studies...`, `/api/v2/comparisons` and evaluation cancellation | Disabled in hosted mode. |
 
 ## Benchmarks
 
@@ -324,9 +352,10 @@ paired delta remains descriptive and is not a model ranking.
 
 ## External agents
 
-The external-agent protocol uses HTTP/JSON v1 through the existing Go API. It runs
-only against the local, single-tenant development setup. Do not expose this API on a
-public network. Create a v3 `AgentConfiguration` with `policy: "external"` and an
+The external-agent protocol uses HTTP/JSON v1 through the existing Go API. The
+local preview is single tenant; hosted mode also supports project-scoped external
+sessions behind OIDC and project credentials. Neither mode is approved for public
+network exposure. Create a v3 `AgentConfiguration` with `policy: "external"` and an
 `external_session` object. Use the published v3 and v4 JSON Schemas. External sessions
 do not use model credentials or a bundled agent loop.
 
@@ -413,8 +442,9 @@ AGENTPROOF_STUDY_TEST_DB=agentproof_study_test_local PYTHONPATH=engine uv run --
 
 Use a fresh `agentproof_study_test_*` database name for each run. The script refuses
 to overwrite an existing test database. It requires local PostgreSQL and Temporal
-test services and makes no Groq request. The study gate remains open until the
-remaining interruption and resource measurements in `PLAN.md` are verified.
+test services and makes no Groq request. T11 remains open until a separately
+authorized live smoke and bounded batch verify current pricing, quota, usage,
+and outcome accounting.
 
 Results use PASS, FAIL, or INDETERMINATE. Assertion failures are agent failures.
 Evaluator defects, infrastructure failures, and cancellation remain separate categories.
@@ -438,6 +468,28 @@ Run `make verify` with the test service variables for all unit, contract, proper
 integration, process-interruption, trace, and browser tests. Run `make verify-docker`
 for the clean Linux runner. CI evidence now uses `.local/verification`.
 See [Implementation 03](IMPLEMENTATION-03.md) for exact observations and limits.
+
+## Independent developer pilot procedure
+
+T14 is a participant-run validation, not an internal conformance test. With
+participant consent, give the developer this README, the public HTTP/JSON
+schemas, and a clean self-hosted setup. Do not give them private fixture
+assertions, earlier chat history, or evaluator edits. Ask them to connect an
+agent they implemented independently, run a supported task that succeeds, run
+or inspect a separate meaningful failure, and explain both results from the
+scorecard, trusted events, final state, and exported evidence. They may use the
+documented example only as a wire-format reference; record if it became their
+agent implementation.
+
+The participant should deliver their setup commands and elapsed setup time,
+agent implementation identity, evaluation and trial IDs, dataset/evaluator
+versions, a verified bundle, their explanation of the failure, and any unclear
+instructions or blocked steps. The observer records each intervention, API or
+tool error, missing evidence, safety concern, and disagreement with the
+ground truth. Reproduce material blockers and record their resolution or
+limit in the existing issue or chat trail. Preserve both successful and failed
+runs. Do not count the pilot complete until an independent participant can
+complete the workflow and explain a failure without hidden assistance.
 
 ## Real OpenAI-compatible models
 

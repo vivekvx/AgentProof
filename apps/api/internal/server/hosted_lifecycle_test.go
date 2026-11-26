@@ -4,15 +4,19 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -77,13 +81,48 @@ func TestHostedTwoDeveloperLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	var issuer string
+	var browserNonce, browserChallenge, browserSubject string
+	browserSubject = "developer-a"
+	var browserSign func(string, string, map[string]any) string
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/keys" {
 			_ = json.NewEncoder(w).Encode(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: "synthetic", Algorithm: "RS256", Use: "sig"}}})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": issuer, "jwks_uri": issuer + "/keys", "id_token_signing_alg_values_supported": []string{"RS256"}})
+		if r.URL.Path == "/authorize" {
+			browserNonce = r.URL.Query().Get("nonce")
+			browserChallenge = r.URL.Query().Get("code_challenge")
+			if r.URL.Query().Get("code_challenge_method") != "S256" || r.URL.Query().Get("audience") != "agentproof-api" {
+				t.Error("browser authorization lacks PKCE or audience")
+			}
+			callback, e := url.Parse(r.URL.Query().Get("redirect_uri"))
+			if e != nil {
+				t.Error(e)
+				return
+			}
+			query := callback.Query()
+			query.Set("code", "browser-code")
+			query.Set("state", r.URL.Query().Get("state"))
+			callback.RawQuery = query.Encode()
+			http.Redirect(w, r, callback.String(), 302)
+			return
+		}
+		if r.URL.Path == "/token" {
+			_ = r.ParseForm()
+			proof := sha256.Sum256([]byte(r.Form.Get("code_verifier")))
+			if r.Form.Get("code") != "browser-code" || base64.RawURLEncoding.EncodeToString(proof[:]) != browserChallenge {
+				t.Error("invalid browser code exchange")
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": browserSign("at+jwt", "agentproof-api", map[string]any{"scope": "agentproof:api"}), "id_token": browserSign("JWT", "browser-client", map[string]any{"nonce": browserNonce}), "token_type": "Bearer", "expires_in": 3600})
+			return
+		}
+		if r.URL.Path == "/identity/b" {
+			browserSubject = "developer-b"
+			w.WriteHeader(204)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"issuer": issuer, "jwks_uri": issuer + "/keys", "authorization_endpoint": issuer + "/authorize", "token_endpoint": issuer + "/token", "id_token_signing_alg_values_supported": []string{"RS256"}})
 	}))
 	defer provider.Close()
 	issuer = provider.URL
@@ -97,6 +136,26 @@ func TestHostedTwoDeveloperLifecycle(t *testing.T) {
 			t.Fatal(e)
 		}
 		body, _ := json.Marshal(map[string]any{"iss": issuer, "sub": subject, "aud": aud, "scope": scope, "exp": expiry.Unix(), "iat": time.Now().Unix()})
+		signed, e := signer.Sign(body)
+		if e != nil {
+			t.Fatal(e)
+		}
+		raw, e := signed.CompactSerialize()
+		if e != nil {
+			t.Fatal(e)
+		}
+		return raw
+	}
+	browserSign = func(typ, aud string, extra map[string]any) string {
+		claims := map[string]any{"iss": issuer, "sub": browserSubject, "aud": aud, "exp": time.Now().Add(time.Hour).Unix(), "iat": time.Now().Unix()}
+		for k, v := range extra {
+			claims[k] = v
+		}
+		body, _ := json.Marshal(claims)
+		signer, e := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, (&jose.SignerOptions{}).WithType(jose.ContentType(typ)).WithHeader("kid", "synthetic"))
+		if e != nil {
+			t.Fatal(e)
+		}
 		signed, e := signer.Sign(body)
 		if e != nil {
 			t.Fatal(e)
@@ -152,7 +211,17 @@ func TestHostedTwoDeveloperLifecycle(t *testing.T) {
 	}
 	worker := startWorker()
 	defer func() { _ = worker.Process.Signal(os.Interrupt); _ = worker.Wait() }()
-	api := &Server{Pool: pool, Starter: TemporalStarter{Client: temporal}, HostedAuth: verifier, BearerToken: strings.Repeat("synthetic", 8), HostedSessionSigningKey: strings.Repeat("hosted-signing-only-", 3)}
+	api := &Server{Pool: pool, Starter: TemporalStarter{Client: temporal}, HostedAuth: verifier, BearerToken: strings.Repeat("synthetic", 8), HostedSessionSigningKey: strings.Repeat("hosted-signing-only-", 3), BrowserAuth: &BrowserAuth{OIDC: verifier, ClientID: "browser-client", ClientSecret: "synthetic-client", APIAudience: "agentproof-api"}}
+	webPort := 0
+	if os.Getenv("R2A_BROWSER_TEST") == "1" {
+		listener, e := net.Listen("tcp", "127.0.0.1:0")
+		if e != nil {
+			t.Fatal(e)
+		}
+		webPort = listener.Addr().(*net.TCPAddr).Port
+		_ = listener.Close()
+		api.BrowserAuth.Origin = fmt.Sprintf("http://127.0.0.1:%d", webPort)
+	}
 	httpServer := httptest.NewServer(api.Routes())
 	defer func() { httpServer.Close() }()
 	dispatchCtx, stopDispatch := context.WithCancel(ctx)
@@ -265,6 +334,10 @@ func TestHostedTwoDeveloperLifecycle(t *testing.T) {
 		other := 1 - i
 		body := fmt.Sprintf(`{"schema_version":"1.0","run_id":%q,"trial_id":%q,"sequence":1,"operation_id":%q,"tool":"cancel_order","arguments":{"order_id":"order-001"}}`, evaluations[other], trials[other], uuid.NewString())
 		request(envelopes[i]["credential"].(string), "", "POST", "/agent/v1/sessions/"+trials[other]+"/tools", body, 401)
+		complete := fmt.Sprintf(`{"schema_version":"1.0","run_id":%q,"trial_id":%q,"last_sequence":0,"resolution":"completed"}`, evaluations[other], trials[other])
+		request(envelopes[i]["credential"].(string), "", "POST", "/agent/v1/sessions/"+trials[other]+"/complete", complete, 401)
+		request(envelopes[i]["credential"].(string), "", "DELETE", "/agent/v1/sessions/"+trials[other], "", 401)
+		request(envelopes[i]["credential"].(string), "", "GET", "/agent/v1/sessions/"+trials[other], "", 401)
 	}
 	probeCross := func(session, key, trial string) {
 		req, e := http.NewRequestWithContext(ctx, "GET", httpServer.URL+"/agent/v1/sessions/"+trial, nil)
@@ -506,7 +579,112 @@ func TestHostedTwoDeveloperLifecycle(t *testing.T) {
 			}
 		}
 	}
+	if os.Getenv("R2A_TEST_DB_RESTART") == "1" {
+		if config.ConnConfig.Host != "127.0.0.1" || config.ConnConfig.Port != 55433 {
+			t.Fatal("DB restart test requires isolated verification PostgreSQL on port 55433")
+		}
+		restart := exec.CommandContext(ctx, "docker", "compose", "--env-file", "infra/verification.env", "-p", "agentproof-verification", "restart", "postgres")
+		restart.Dir = root
+		restart.Env = append(os.Environ(), "AGENTPROOF_API_TOKEN="+strings.Repeat("synthetic", 8))
+		if output, e := restart.CombinedOutput(); e != nil {
+			t.Fatalf("isolated PostgreSQL restart: %v %s", e, output)
+		}
+		for {
+			pingCtx, stop := context.WithTimeout(ctx, time.Second)
+			e := pool.Ping(pingCtx)
+			stop()
+			if e == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("PostgreSQL did not recover")
+			case <-time.After(250 * time.Millisecond):
+			}
+		}
+		for i, token := range tokens {
+			request(token, projects[i], "GET", "/api/v2/evaluations/"+evaluations[i], "", 200)
+			other := 1 - i
+			request(token, projects[i], "GET", "/api/v2/evaluations/"+evaluations[other], "", 404)
+			request(token, projects[i], "GET", "/api/v2/trials/"+trials[other], "", 404)
+		}
+		t.Log("isolated PostgreSQL restart retained both results and cross-project denials")
+	}
 	var effectsBefore int
+	for i, token := range tokens {
+		view := request(token, projects[i], "GET", "/api/v2/evaluations/"+evaluations[i], "", 200)
+		for _, kind := range []string{"trial", "evaluation"} {
+			path, id := "/api/v2/trials/"+trials[i]+"/export", trials[i]
+			if kind == "evaluation" {
+				path, id = "/api/v2/evaluations/"+evaluations[i]+"/export", evaluations[i]
+			}
+			req, e := http.NewRequestWithContext(ctx, "GET", httpServer.URL+path, nil)
+			if e != nil {
+				t.Fatal(e)
+			}
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("X-AgentProof-Project", projects[i])
+			resp, e := http.DefaultClient.Do(req)
+			if e != nil {
+				t.Fatal(e)
+			}
+			body, e := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if e != nil {
+				t.Fatal(e)
+			}
+			if resp.StatusCode != 200 {
+				t.Fatalf("%s export %d: %s", kind, resp.StatusCode, body)
+			}
+			var bundle map[string]any
+			if e = json.Unmarshal(body, &bundle); e != nil {
+				t.Fatal(e)
+			}
+			if kind == "evaluation" && !reflect.DeepEqual(bundle["scorecard"], view["metrics"]) {
+				t.Fatal("API and exported scorecard differ")
+			}
+			file := filepath.Join(t.TempDir(), kind+"-"+id+".json")
+			if e = os.WriteFile(file, body, 0600); e != nil {
+				t.Fatal(e)
+			}
+			for _, action := range []string{"verify", "replay"} {
+				check := exec.CommandContext(ctx, "uv", "run", "--project", "engine", "--frozen", "--no-dev", "python", "-m", "agentproof.bundle", action, file)
+				check.Dir = root
+				output, e := check.CombinedOutput()
+				if e != nil {
+					t.Fatalf("offline %s %s: %v %s", kind, action, e, output)
+				}
+			}
+		}
+		other := 1 - i
+		probe(httpServer.URL, token, "", projects[i], "GET", "/api/v2/trials/"+trials[other]+"/export", 404)
+		probe(httpServer.URL, token, "", projects[i], "GET", "/api/v2/evaluations/"+evaluations[other]+"/export", 404)
+	}
+	probe(httpServer.URL, "malformed", "", projects[0], "GET", "/api/v2/evaluations/"+evaluations[0]+"/export", 401)
+	probe(httpServer.URL, "", "", projects[0], "GET", "/api/v2/evaluations/"+evaluations[0]+"/export", 401)
+	probe(httpServer.URL, sign("developer-a", "at+jwt", "agentproof-api", "agentproof:api", time.Now().Add(-time.Minute)), "", projects[0], "GET", "/api/v2/evaluations/"+evaluations[0]+"/export", 401)
+	probe(httpServer.URL, projectSecrets[projects[0]], "", projects[0], "GET", "/api/v2/evaluations/"+evaluations[0]+"/export", 401)
+	if os.Getenv("R2A_BROWSER_TEST") == "1" {
+		artifacts := t.TempDir()
+		browser := exec.CommandContext(ctx, "node", "apps/web/test/hosted-flow.mjs")
+		browser.Dir = root
+		browser.Env = append(os.Environ(), "AGENTPROOF_AUTH_MODE=oidc", "AGENTPROOF_API_TOKEN=", "API_PROXY_TARGET="+httpServer.URL, fmt.Sprintf("R2A_WEB_PORT=%d", webPort), "R2A_BROWSER_ARTIFACT_DIR="+artifacts, "R2A_PROJECT_A="+projects[0], "R2A_PROJECT_B="+projects[1], "R2A_EVALUATION_A="+evaluations[0], "R2A_EVALUATION_B="+evaluations[1], "R2A_TRIAL_A="+trials[0], "R2A_ISSUER="+issuer)
+		output, e := browser.CombinedOutput()
+		if e != nil {
+			t.Fatalf("hosted browser failed: %v %s", e, output)
+		}
+		t.Log(string(output))
+		for _, name := range []string{"evaluation.json", "trial.json"} {
+			file := filepath.Join(artifacts, name)
+			for _, action := range []string{"verify", "replay"} {
+				check := exec.CommandContext(ctx, "uv", "run", "--project", "engine", "--frozen", "--no-dev", "python", "-m", "agentproof.bundle", action, file)
+				check.Dir = root
+				if output, e = check.CombinedOutput(); e != nil {
+					t.Fatalf("browser download %s %s failed: %v %s", name, action, e, output)
+				}
+			}
+		}
+	}
 	if err = admin.QueryRow(ctx, "SELECT count(*) FROM benchmark_effects").Scan(&effectsBefore); err != nil || effectsBefore != 2 {
 		t.Fatalf("expected two trusted effects: %d %v", effectsBefore, err)
 	}
@@ -581,6 +759,7 @@ func TestHostedTwoDeveloperLifecycle(t *testing.T) {
 		request(token, projects[i], "GET", "/api/v2/evaluations/"+uuid.NewString(), "", 404)
 		request(token, projects[other], "POST", "/api/v2/evaluations", `{"dataset_id":"customer-support","dataset_version":5,"agent_id":"support-safe","agent_version":1}`, 404)
 		request(token, projects[other], "POST", "/api/v2/evaluations/"+evaluations[other]+"/cancel", "", 404)
+		request(token, projects[other], "POST", "/api/v2/evaluations/"+evaluations[other]+"/replay", "", 404)
 		request(token, "", "POST", "/agent/v1/sessions/"+trials[other]+"/tools", fmt.Sprintf(`{"schema_version":"1.0","run_id":%q,"trial_id":%q,"sequence":1,"operation_id":%q,"tool":"get_order","arguments":{"order_id":"order-001"}}`, evaluations[other], trials[other], uuid.NewString()), 401)
 	}
 	// A single physical connection must lose its transaction-local developer setting.

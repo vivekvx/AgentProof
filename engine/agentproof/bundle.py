@@ -633,6 +633,9 @@ def main():
     aggregate = actions.add_parser("export-evaluation")
     aggregate.add_argument("evaluation_id")
     aggregate.add_argument("path", type=Path)
+    streamed = actions.add_parser("export-stdout")
+    streamed.add_argument("kind", choices=("trial", "evaluation"))
+    streamed.add_argument("id")
     for name in ("verify", "replay"):
         cmd = actions.add_parser(name)
         cmd.add_argument("path", type=Path)
@@ -647,6 +650,13 @@ def main():
         with args.path.open("x") as output:
             json.dump(bundle, output, sort_keys=True, separators=(",", ":"))
         print("Exported evaluation", args.evaluation_id)
+    elif args.action == "export-stdout":
+        bundle = (
+            export_trial(connect(), args.id)
+            if args.kind == "trial"
+            else export_evaluation(connect(), args.id)
+        )
+        print(json.dumps(bundle, sort_keys=True, separators=(",", ":")))
     else:
         bundle = load(args.path)
         if bundle.get("schema_version") == AGGREGATE_VERSION:
