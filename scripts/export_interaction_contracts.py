@@ -9,6 +9,10 @@ root = Path(__file__).resolve().parents[1] / "packages/contracts/v3"
 root.mkdir(exist_ok=True)
 for name in (
     "InteractionDataset",
+    "InteractionDatasetV7",
+    "InteractionScenarioV2",
+    "InteractionConfigurationV7",
+    "InteractionResultV6",
     "InteractionScenario",
     "InteractionAgentConfiguration",
     "InteractionConfiguration",

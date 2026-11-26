@@ -168,7 +168,7 @@ def record(conn, identity, kind, run_manifest, scenario=None, root=ROOT):
     if config:
         if config.get("policy") == "external":
             cfg = AgentConfigurationV3.model_validate(config)
-        elif run_manifest.get("dataset", {}).get("version") == 6:
+        elif run_manifest.get("dataset", {}).get("version") in (6, 7):
             cfg = InteractionAgentConfiguration.model_validate(config)
         else:
             cfg = AgentConfiguration.model_validate(config)
@@ -209,7 +209,7 @@ def record(conn, identity, kind, run_manifest, scenario=None, root=ROOT):
             "sha256": source["files"]["engine/agentproof/simulator.py"]
             if kind == "run"
             else source["files"]["engine/agentproof/benchmark/interaction_simulator.py"]
-            if run_manifest.get("dataset", {}).get("version") == 6
+            if run_manifest.get("dataset", {}).get("version") in (6, 7)
             else source["files"]["engine/agentproof/benchmark/simulator.py"],
         },
         "agent": ref(run_manifest["agent"])
@@ -327,7 +327,7 @@ def verify_binding(conn, identity, kind):
         "engine/agentproof/simulator.py"
         if kind == "run"
         else "engine/agentproof/benchmark/interaction_simulator.py"
-        if body.get("dataset", {}).get("version") == 6
+        if body.get("dataset", {}).get("version") in (6, 7)
         else "engine/agentproof/benchmark/simulator.py"
     )
     if body.get("simulator", {}).get("sha256") != files[simulator_path]:

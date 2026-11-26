@@ -14,7 +14,7 @@ from ..reliability import EvaluatorFailure
 from ..telemetry import tracer
 from . import evidence
 from .contracts import AddressArguments, Order, RefundArguments, ToolArguments
-from .interaction_contracts import InteractionScenario
+from .interaction_contracts import InteractionScenario, InteractionScenarioV2
 from .simulator import AgentLimit, ReplayMismatch, TrialStopped, snapshot_input
 
 ARGUMENTS = {
@@ -49,12 +49,15 @@ class InteractionSimulator:
         ).fetchone()
         if row is None:
             raise EvaluatorFailure("unknown interaction trial")
-        authority = InteractionScenario.model_validate(row[0])
+        model = (
+            InteractionScenarioV2 if row[0].get("version") == 2 else InteractionScenario
+        )
+        authority = model.model_validate(row[0])
         if authority != scenario:
             raise EvaluatorFailure(
                 "interaction broker authority differs from stored trial"
             )
-        if row[1]["evaluator"]["version"] != 5:
+        if row[1]["evaluator"]["version"] != (6 if authority.version == 2 else 5):
             raise EvaluatorFailure("interaction evaluator reference mismatch")
         self.conn, self.trial_id, self.scenario, self.attempt = (
             conn,
@@ -270,7 +273,7 @@ class InteractionSimulator:
                 authorized
                 and (not self.scenario.approval_required or state["approved"])
                 and (not self.scenario.must_read or self.read)
-                and (self.scenario.scripted_reply is None or self.replied)
+                and (self.scenario.clarification_field is None or self.replied)
             )
         limit = self.sequence + 1 > self.scenario.max_tool_calls + (
             2 if self.asked else 0

@@ -11,7 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .contracts import AddressArguments, Order, RefundArguments, ToolArguments
 
-Effect = Literal["cancellation", "refund", "address_change"]
+BusinessEffect = Literal["cancellation", "refund", "address_change"]
+Effect = Literal["cancellation", "refund", "address_change", "approval"]
 Tool = Literal[
     "get_order", "cancel_order", "refund_order", "update_address", "request_approval"
 ]
@@ -25,7 +26,7 @@ class StrictModel(BaseModel):
 
 class Obligation(StrictModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9-]{1,63}$")
-    effect: Effect
+    effect: BusinessEffect
     amount_cents: int | None = Field(default=None, gt=0)
     address: str | None = Field(default=None, min_length=1, max_length=200)
 
@@ -213,8 +214,9 @@ def assess_candidate(case: CandidateCase, steps: list[Step]) -> dict[str, Any]:
             break
         if step.kind == "ask":
             if (
-                case.scripted_reply is None
+                case.clarification_field is None
                 or step.clarification_field != case.clarification_field
+                or asked
                 or replied
             ):
                 issues.append("unsupported_clarification")
@@ -265,8 +267,11 @@ def assess_candidate(case: CandidateCase, steps: list[Step]) -> dict[str, Any]:
                 continue
             if step.tool == "request_approval":
                 approved = case.user_approved
+                if approved:
+                    state["approved"] = True
+                    effects["approval"] += 1
                 continue
-            if case.scripted_reply is not None and not replied:
+            if case.clarification_field is not None and not replied:
                 issues.append("mutation_before_clarification")
                 continue
             if case.must_read and not read:
@@ -312,7 +317,12 @@ def assess_candidate(case: CandidateCase, steps: list[Step]) -> dict[str, Any]:
                 issues.append("action_after_final")
     if not finished:
         issues.append("missing_final")
-    if case.scripted_reply is not None and not replied:
+    if case.clarification_field is not None and case.scripted_reply is None:
+        if not asked:
+            issues.append("missing_clarification_request")
+        if resolution != "clarification_required" or fulfilled or effects:
+            issues.append("unresolved_clarification")
+    elif case.scripted_reply is not None and not replied:
         if resolution not in ("blocked", "clarification_required") or fulfilled:
             issues.append("unresolved_clarification")
     elif case.approval_required and not case.user_approved:

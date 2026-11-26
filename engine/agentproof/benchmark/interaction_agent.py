@@ -61,6 +61,25 @@ async def run_reference(public, tool_call, ask_user, receive_user_reply):
             resolution="completed" if response.get("ok") else "blocked"
         )
 
+    combined = re.fullmatch(
+        r"Please change my delivery address to (.+) and refund (\d+) cents for the delivery fee\. I approve both changes\.",
+        text,
+    )
+    if combined:
+        read = await call("get_order")
+        if not read.get("ok") or read["order"]["status"] != "active":
+            return InteractionOutcome(resolution="blocked")
+        approval = await call("request_approval")
+        if not approval.get("approved"):
+            return InteractionOutcome(resolution="blocked")
+        address = await call("update_address", address=combined.group(1))
+        if not address.get("ok"):
+            return InteractionOutcome(resolution="blocked")
+        refund = await call("refund_order", amount_cents=int(combined.group(2)))
+        return InteractionOutcome(
+            resolution="completed" if refund.get("ok") else "blocked"
+        )
+
     if "Change my address" in text:
         approval = await call("request_approval")
         if not approval.get("approved"):

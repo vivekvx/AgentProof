@@ -35,6 +35,10 @@ SCHEMAS = {
         f"v3/{name}.schema.json": getattr(interaction_contracts, name)
         for name in (
             "InteractionDataset",
+            "InteractionDatasetV7",
+            "InteractionScenarioV2",
+            "InteractionConfigurationV7",
+            "InteractionResultV6",
             "InteractionScenario",
             "InteractionAgentConfiguration",
             "InteractionConfiguration",

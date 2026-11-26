@@ -130,17 +130,17 @@ def benchmark_factory(dsn):
         )
         cases = [s for s in ds["content"]["scenarios"] if ids is None or s["id"] in ids]
         manifest = {
-            "schema_version": "3.0" if version == 6 else "2.0",
+            "schema_version": "3.0" if version in (6, 7) else "2.0",
             "id": evaluation_id,
             "dataset": ds,
             "agent": cfg,
             "evaluator": reference(f"evaluators/support.v{max(1, version - 1)}.json"),
             "tool_schema_version": "support-tools-v2"
-            if version == 6
+            if version in (6, 7)
             else "support-tools-v1",
             "tool_schema": reference(
                 "tools/support-tools.v2.json"
-                if version == 6
+                if version in (6, 7)
                 else "tools/support-tools.v1.json"
             ),
             "split": "all",

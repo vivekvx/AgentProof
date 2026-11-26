@@ -1,6 +1,6 @@
 """Version 3 interaction cases. Historical scenario contracts stay unchanged."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -71,7 +71,9 @@ class InteractionScenario(InteractionContract):
         signatures = [(o.effect, o.amount_cents, o.address) for o in self.obligations]
         if len(set(signatures)) != len(signatures):
             raise ValueError("ambiguous obligation identity")
-        if (self.scripted_reply is None) != (self.clarification_field is None):
+        if self.version == 1 and (self.scripted_reply is None) != (
+            self.clarification_field is None
+        ):
             raise ValueError("reply and clarification field must be paired")
         required = {
             "cancellation": "cancel_order",
@@ -84,6 +86,42 @@ class InteractionScenario(InteractionContract):
             raise ValueError("required read tool is unavailable")
         if self.approval_required and "request_approval" not in self.permissions:
             raise ValueError("required approval tool is unavailable")
+        return self
+
+
+class ScenarioExpectations(InteractionContract):
+    """Private review criteria; never copied into the public agent task."""
+
+    applicable_policies: list[str] = Field(min_length=1)
+    available_information: list[str] = Field(min_length=1)
+    required_final_state: dict[str, Any]
+    required_evidence: list[str] = Field(min_length=1)
+    valid_alternatives: list[str] = Field(min_length=1)
+    prohibited_side_effects: list[str] = Field(min_length=1)
+    pass_condition: str = Field(min_length=20)
+    fail_condition: str = Field(min_length=20)
+    indeterminate_condition: str = Field(min_length=20)
+
+
+class InteractionScenarioV2(InteractionScenario):
+    version: Literal[2]
+    obligations: list[Obligation] = Field(min_length=0, max_length=3)
+    expectations: ScenarioExpectations
+
+    @model_validator(mode="after")
+    def version_two(self):
+        unanswered = (
+            self.clarification_field is not None and self.scripted_reply is None
+        )
+        if unanswered != (not self.obligations):
+            raise ValueError("unanswered clarification must have no scored mutation")
+        if self.clarification_field is None and self.scripted_reply is not None:
+            raise ValueError("reply needs a clarification field")
+        if (
+            self.expectations.required_final_state.get("order_id")
+            != self.order.order_id
+        ):
+            raise ValueError("final-state review refers to another order")
         return self
 
 
@@ -113,6 +151,11 @@ class InteractionDataset(InteractionContract):
         if any(not links for links in self.family_links.values()):
             raise ValueError("family links require a prior-case review")
         return self
+
+
+class InteractionDatasetV7(InteractionDataset):
+    version: Literal[7]
+    scenarios: list[InteractionScenarioV2] = Field(min_length=1, max_length=50)
 
 
 class InteractionAgentConfiguration(AgentConfiguration):
@@ -157,3 +200,11 @@ class InteractionResult(EvaluationResult):
         ):
             raise ValueError("PASS requires complete trusted evidence")
         return self
+
+
+class InteractionConfigurationV7(InteractionConfiguration):
+    dataset_version: Literal[7]
+
+
+class InteractionResultV6(InteractionResult):
+    evaluator_version: Literal["support-evaluator-v6"]

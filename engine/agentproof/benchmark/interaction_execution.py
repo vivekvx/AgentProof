@@ -11,7 +11,7 @@ from .. import provenance as execution_provenance
 from ..telemetry import tracer
 from . import evidence, interaction_evaluator
 from .interaction_agent import run_reference
-from .interaction_contracts import InteractionScenario
+from .interaction_contracts import InteractionScenario, InteractionScenarioV2
 from .interaction_simulator import InteractionSimulator
 from .registry import validate_snapshot
 from .simulator import AgentLimit, TrialStopped
@@ -26,7 +26,9 @@ async def execute_locked(conn, trial_id, attempt):
             return row[3]
         evaluation_id, raw, _state, _, manifest = row
         validate_snapshot(manifest)
-        scenario = InteractionScenario.model_validate(raw)
+        scenario = (
+            InteractionScenarioV2 if raw["version"] == 2 else InteractionScenario
+        ).model_validate(raw)
         published = next(
             (
                 s
@@ -50,7 +52,7 @@ async def execute_locked(conn, trial_id, attempt):
         "agentproof.dataset.id": manifest["dataset"]["id"],
         "agentproof.dataset.version": manifest["dataset"]["version"],
         "agentproof.dataset.sha256": manifest["dataset"]["sha256"],
-        "agentproof.evaluator.version": "support-evaluator-v5",
+        "agentproof.evaluator.version": f"support-evaluator-v{manifest['dataset']['version'] - 1}",
         "agentproof.tool_schema.version": "support-tools-v2",
         **attempt,
     }
@@ -156,7 +158,9 @@ def fail_locked(conn, trial_id, category):
     if row[3] is not None:
         return row[3]
     _, raw, state, _, manifest = row
-    scenario = InteractionScenario.model_validate(raw)
+    scenario = (
+        InteractionScenarioV2 if raw["version"] == 2 else InteractionScenario
+    ).model_validate(raw)
     execution_hash = execution_provenance.record(
         conn, trial_id, "benchmark", manifest, raw
     )

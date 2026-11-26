@@ -25,7 +25,11 @@ from .benchmark import (
     evaluator as legacy_evaluator,
 )
 from .benchmark.contracts import AgentOutcome, Scenario
-from .benchmark.interaction_contracts import InteractionOutcome, InteractionScenario
+from .benchmark.interaction_contracts import (
+    InteractionOutcome,
+    InteractionScenario,
+    InteractionScenarioV2,
+)
 from .benchmark.metrics import load_scorecard_slots, summarize
 from .benchmark.quality import summarize_validation
 from .database import connect
@@ -238,7 +242,8 @@ def validate_bundle(bundle, *, require_installed=False, root=ROOT):
         raise ValueError("dependency lock reference mismatch")
     simulator_path = (
         "engine/agentproof/benchmark/interaction_simulator.py"
-        if bundle["evidence"]["run_manifest"].get("dataset", {}).get("version") == 6
+        if bundle["evidence"]["run_manifest"].get("dataset", {}).get("version")
+        in (6, 7)
         else "engine/agentproof/benchmark/simulator.py"
     )
     if execution.get("simulator", {}).get("sha256") != source["files"].get(
@@ -276,7 +281,7 @@ def validate_bundle(bundle, *, require_installed=False, root=ROOT):
         ):
             raise ValueError("altered asset or credential")
     evaluator_version = data["run_manifest"]["evaluator"]["version"]
-    if evaluator_version not in (1, 2, 3, 4, 5):
+    if evaluator_version not in (1, 2, 3, 4, 5, 6):
         raise ValueError(
             f"recorded evaluator implementation version {evaluator_version} unavailable for offline replay"
         )
@@ -378,8 +383,8 @@ def recompute_evaluation_bundle(bundle, *, root=ROOT):
         or parent["manifest"].get("evaluation_id") != evaluation_id
         or parent["manifest"].get("source_sha256") != bundle["source"]["sha256"]
         or manifest["id"] != evaluation_id
-        or manifest["dataset"]["version"] not in (5, 6)
-        or manifest["evaluator"]["version"] not in (4, 5)
+        or manifest["dataset"]["version"] not in (5, 6, 7)
+        or manifest["evaluator"]["version"] not in (4, 5, 6)
         or manifest["evaluator"]["version"] != manifest["dataset"]["version"] - 1
         or scorecard.get("schema_version") != "2.0"
         or "evaluator_quality" not in scorecard
@@ -495,7 +500,7 @@ def replay(bundle, *, root=ROOT):
     data = bundle["evidence"]
     result = data["result"]
     version = data["run_manifest"]["evaluator"]["version"]
-    if version not in (1, 2, 3, 4, 5):
+    if version not in (1, 2, 3, 4, 5, 6):
         raise ValueError(f"missing evaluator version {version}")
     from .benchmark import registry
 
@@ -527,11 +532,15 @@ def replay(bundle, *, root=ROOT):
                 ),
             ),
         ):
-            if version == 5:
+            if version in (5, 6):
                 condition = result["assessment"]["execution"]
                 computed = interaction_evaluator.assess(
                     trial_id=bundle["trial_id"],
-                    scenario=InteractionScenario.model_validate(data["scenario"]),
+                    scenario=(
+                        InteractionScenarioV2
+                        if data["scenario"]["version"] == 2
+                        else InteractionScenario
+                    ).model_validate(data["scenario"]),
                     state=data["state"],
                     events=data["events"],
                     effects=data["effects"],

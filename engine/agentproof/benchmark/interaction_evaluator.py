@@ -11,7 +11,9 @@ from .coverage import ARGUMENTS, Step, assess_candidate
 from .interaction_contracts import (
     InteractionOutcome,
     InteractionResult,
+    InteractionResultV6,
     InteractionScenario,
+    InteractionScenarioV2,
 )
 from .interaction_simulator import check_interaction_evidence
 from .registry import dataset, reference, validate_snapshot
@@ -127,15 +129,23 @@ def assess(
     execution_error=None,
     limit_hit=False,
 ):
-    if not isinstance(scenario, InteractionScenario):
-        scenario = InteractionScenario.model_validate(scenario)
+    dataset_version = manifest["dataset"]["version"]
+    if dataset_version not in (6, 7):
+        raise ValueError("unsupported interaction dataset")
+    scenario_model = (
+        InteractionScenarioV2 if dataset_version == 7 else InteractionScenario
+    )
+    if not isinstance(scenario, scenario_model):
+        scenario = scenario_model.model_validate(scenario)
     if outcome is not None and not isinstance(outcome, InteractionOutcome):
         outcome = InteractionOutcome.model_validate(outcome)
     problems = set()
     references_valid = True
     try:
         validate_snapshot(manifest)
-        installed = next(s for s in dataset(6).scenarios if s.id == scenario.id)
+        installed = next(
+            s for s in dataset(dataset_version).scenarios if s.id == scenario.id
+        )
         if installed != scenario:
             raise ValueError("scenario differs from publication")
     except (ValueError, KeyError, OSError, StopIteration):
@@ -298,13 +308,17 @@ def assess(
     def link(key):
         return {k: manifest[key].get(k) for k in ("id", "version", "sha256")}
 
-    return InteractionResult(
+    evaluator_version = dataset_version - 1
+    result_model = InteractionResultV6 if dataset_version == 7 else InteractionResult
+    return result_model(
         trial_id=trial_id,
         scenario_id=scenario.id,
         verdict=verdict,
         failure_category=category,
-        evaluator_version=VERSION,
-        evaluator_sha256=reference("evaluators/support.v5.json")["sha256"],
+        evaluator_version=f"support-evaluator-v{evaluator_version}",
+        evaluator_sha256=reference(f"evaluators/support.v{evaluator_version}.json")[
+            "sha256"
+        ],
         assertions=assertions,
         final_state=state if isinstance(state, dict) else {},
         effect_counts=dict(counts),

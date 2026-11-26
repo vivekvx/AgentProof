@@ -12,6 +12,7 @@ from .contracts import (
 from .interaction_contracts import (
     InteractionAgentConfiguration,
     InteractionDataset,
+    InteractionDatasetV7,
     InteractionManifest,
 )
 
@@ -36,7 +37,13 @@ def reference(path):
 
 
 def dataset(version=5):
-    model = InteractionDataset if version == 6 else Dataset
+    model = (
+        InteractionDatasetV7
+        if version == 7
+        else InteractionDataset
+        if version == 6
+        else Dataset
+    )
     return model.model_validate(
         reference(f"benchmarks/support.v{version}.json")["content"]
     )
@@ -78,19 +85,22 @@ def validate_snapshot(manifest):
         original["schema_version"] = "2.0"
         validate_snapshot(original)
         return
-    if manifest.get("dataset", {}).get("version") == 6:
+    if manifest.get("dataset", {}).get("version") in (6, 7):
+        version = manifest["dataset"]["version"]
         InteractionManifest.model_validate(manifest)
         if manifest["dataset"]["id"] != "customer-support":
             raise ValueError("unsupported dataset identity")
         for key, path in [
-            ("dataset", "benchmarks/support.v6.json"),
+            ("dataset", f"benchmarks/support.v{version}.json"),
             ("agent", "agents/support-interaction-safe.v1.json"),
-            ("evaluator", "evaluators/support.v5.json"),
+            ("evaluator", f"evaluators/support.v{version - 1}.json"),
             ("tool_schema", "tools/support-tools.v2.json"),
         ]:
             if manifest[key] != reference(path):
                 raise ValueError("unsupported immutable interaction reference")
-        InteractionDataset.model_validate(manifest["dataset"]["content"])
+        (InteractionDatasetV7 if version == 7 else InteractionDataset).model_validate(
+            manifest["dataset"]["content"]
+        )
         InteractionAgentConfiguration.model_validate(manifest["agent"]["content"])
         return
     EvaluationManifest.model_validate(manifest)

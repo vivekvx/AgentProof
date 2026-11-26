@@ -64,7 +64,7 @@ def execution_mode(trial_id, dsn=None):
         ).fetchone()
         if not row:
             raise ValueError("unknown benchmark trial")
-        if row[1] == "6":
+        if row[1] in ("6", "7"):
             return "interaction-reference"
         config = parse_agent_configuration(row[0])
         return config.execution_mode
@@ -179,7 +179,7 @@ async def _execute_trial(trial_id, dsn, attempt):
             "SELECT e.manifest->'dataset'->>'version' FROM benchmark_evaluations e JOIN benchmark_trials t ON t.evaluation_id=e.id WHERE t.id=%s",
             (trial_id,),
         ).fetchone()
-        if version and version[0] == "6":
+        if version and version[0] in ("6", "7"):
             from .interaction_execution import execute_locked
 
             return await execute_locked(conn, trial_id, attempt)
@@ -437,7 +437,7 @@ def fail_trial(
         if row[3] is not None:
             return row[3]
         _, scenario, state, _, manifest = row
-        if manifest["dataset"]["version"] == 6:
+        if manifest["dataset"]["version"] in (6, 7):
             from .interaction_execution import fail_locked
 
             return fail_locked(conn, trial_id, category)
@@ -592,7 +592,7 @@ def _fail_locked(conn, trial_id, category, message):
         "SELECT t.scenario_id,t.state,t.scenario,e.manifest FROM benchmark_trials t JOIN benchmark_evaluations e ON t.evaluation_id=e.id WHERE t.id=%s FOR UPDATE OF t",
         (trial_id,),
     ).fetchone()
-    if row[3]["dataset"]["version"] == 6:
+    if row[3]["dataset"]["version"] in (6, 7):
         from .interaction_execution import fail_locked
 
         return fail_locked(conn, trial_id, category)

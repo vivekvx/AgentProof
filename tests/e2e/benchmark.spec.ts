@@ -17,6 +17,32 @@ test("published interaction dataset shows trusted reply and result", async ({ pa
   await expect(page.getByTestId("assertion-evidence")).toContainText("support-evaluator-v5");
 });
 
+test("v7 scenario results and scorecard agree in dashboard and API", async ({ page }) => {
+  test.setTimeout(90000);
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Benchmarks", exact: true }).click();
+  await page.getByLabel("Dataset version").selectOption("customer-support@7");
+  await expect(page.getByLabel("Agent configuration")).toHaveValue("support-interaction-safe");
+  await page.getByRole("button", { name: "Run benchmark", exact: true }).click();
+  await expect(page.getByTestId("benchmark-status")).toHaveText("completed", { timeout: 60000 });
+  await expect(page.getByTestId("benchmark-progress")).toHaveText("2 / 2 trials");
+  await expect(page.getByTestId("cohort-counts")).toContainText("PASS 2");
+  const id = await page.getByTestId("benchmark-id").innerText();
+  const response = await page.request.get(`/api/v2/evaluations/${id}`);
+  expect(response.ok()).toBeTruthy();
+  const evaluation = await response.json();
+  expect(evaluation.manifest.dataset.version).toBe(7);
+  expect(evaluation.manifest.evaluator.version).toBe(6);
+  expect(evaluation.metrics.cohort.pass_trials).toBe(2);
+  expect(evaluation.metrics.cohort.planned_slots).toBe(2);
+  await page.getByRole("button", { name: "Inspect t07-006 trial 1" }).click();
+  await expect(page.getByTestId("assertion-evidence")).toContainText("ask_user");
+  await expect(page.getByTestId("assertion-evidence")).toContainText("support-evaluator-v6");
+  await page.getByRole("button", { name: "Inspect t07-007 trial 1" }).click();
+  await expect(page.getByTestId("assertion-evidence")).toContainText("24 Market Street");
+  await expect(page.getByTestId("assertion-evidence")).toContainText("600");
+});
+
 test("run repeated benchmark trials, inspect evidence, and compare agent versions", async ({
   page,
 }) => {

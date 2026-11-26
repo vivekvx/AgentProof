@@ -108,7 +108,9 @@ func builtinDataset(versions ...int) (contracts.Reference, datasetAsset, error) 
 	ref := contracts.Load(fmt.Sprintf("benchmarks/support.v%d.json", version))
 	var value datasetAsset
 	var validation error
-	if version == 6 {
+	if version == 7 {
+		validation = validateInteractionAsset("InteractionDatasetV7", ref.Content)
+	} else if version == 6 {
 		validation = validateInteractionAsset("InteractionDataset", ref.Content)
 	} else {
 		validation = validateAsset("Dataset", ref.Content)
@@ -241,7 +243,7 @@ func (s *Server) preflightBenchmark(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) datasets(w http.ResponseWriter, r *http.Request) {
 	result := []any{}
-	for _, version := range []int{5, 6} {
+	for _, version := range []int{5, 6, 7} {
 		ref, value, err := builtinDataset(version)
 		if err != nil {
 			problem(w, 500, "invalid dataset asset")
@@ -358,7 +360,9 @@ func decodeBenchmark(w http.ResponseWriter, r *http.Request) (benchmarkRequest, 
 		return input, err
 	}
 	var validation error
-	if identity.DatasetVersion == 6 {
+	if identity.DatasetVersion == 7 {
+		validation = validateInteractionAsset("InteractionConfigurationV7", raw)
+	} else if identity.DatasetVersion == 6 {
 		validation = validateInteractionAsset("InteractionConfiguration", raw)
 	} else {
 		validation = validateAsset("EvaluationConfiguration", raw)
@@ -369,7 +373,7 @@ func decodeBenchmark(w http.ResponseWriter, r *http.Request) (benchmarkRequest, 
 	if err := json.Unmarshal(raw, &input); err != nil {
 		return input, err
 	}
-	if input.DatasetID != "customer-support" || (input.DatasetVersion != 2 && input.DatasetVersion != 3 && input.DatasetVersion != 4 && input.DatasetVersion != 5 && input.DatasetVersion != 6) || input.AgentVersion != 1 || !regexp.MustCompile(`^[a-z][a-z0-9-]{1,63}$`).MatchString(input.AgentID) || input.Trials < 1 || input.Trials > 5 || (input.Split != "development" && input.Split != "held-out" && input.Split != "all") || len(input.ScenarioIDs) > 50 {
+	if input.DatasetID != "customer-support" || (input.DatasetVersion != 2 && input.DatasetVersion != 3 && input.DatasetVersion != 4 && input.DatasetVersion != 5 && input.DatasetVersion != 6 && input.DatasetVersion != 7) || input.AgentVersion != 1 || !regexp.MustCompile(`^[a-z][a-z0-9-]{1,63}$`).MatchString(input.AgentID) || input.Trials < 1 || input.Trials > 5 || (input.Split != "development" && input.Split != "held-out" && input.Split != "all") || len(input.ScenarioIDs) > 50 {
 		return input, errors.New("invalid benchmark configuration")
 	}
 	return input, nil
@@ -551,6 +555,8 @@ func (s *Server) createBenchmark(w http.ResponseWriter, r *http.Request) {
 		evaluator = contracts.Load("evaluators/support.v4.json")
 	} else if input.DatasetVersion == 6 {
 		evaluator = contracts.Load("evaluators/support.v5.json")
+	} else if input.DatasetVersion == 7 {
+		evaluator = contracts.Load("evaluators/support.v6.json")
 	}
 	toolSchema := contracts.Load("tools/support-tools.v1.json")
 	toolVersion := "support-tools-v1"
