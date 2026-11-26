@@ -345,6 +345,7 @@ Coverage and independent ground truth take precedence over volume.
   - **Publication evidence (2026-11-07):** Published `customer-support` v6 as five source-visible development cases (`t07-001` through `t07-005`, scenario version 1). All five have distinct template families, prior-case family links, engineering-reviewed reference paths, and the exact T07 source hashes. The publication explicitly limits approval to automated engineering review for development use; no independent human sign-off or sealed-test claim exists. The held-out selection is rejected for v6. Existing v5 remains 32 cases with its development and held-out dispositions. V6 SHA-256: `68ef67a9ab8c4f144430a9a9395c94492b61028ee18dbb9e21fdbdf5df060a89`; evaluator-v5: `dde8534f9c52931ede7c8c5dac992717d27c37f6c85ee75c5d6411fb14960d75`; tool-v2: `d32cc2b247863812218d577e97d6385265168d01cdb374b112a672064bd83440`. V3 schemas match generated contracts.
   - **Oracle and trust evidence:** The normal execution path passed all 10 labeled valid references or alternatives and failed all nine negative controls for their required issue codes and expected effects. The broker authenticates simulated user replies, generates operation keys, records rejected calls, and distinguishes redelivery from new decisions. Tests cover source spoofing, untrusted tool text, ambiguous obligations, unavailable approval tools, replay mismatch, worker interruption before and after commit, incomplete evidence, trial isolation, immutable references, and portable replay. No private oracle or fixture field enters the reference agent input.
   - **Verification and preservation:** `make verify` passed 676 Python tests and seven Playwright tests with no failures or skips; its Go tests passed. A noncached Go run with the dedicated test database passed 23 tests with no skips. Ruff check/format, `go vet ./...`, and six schema drift checks passed. The rebuilt isolated Docker services are healthy. A v6 API→Temporal→worker run completed five PASS trials; Jaeger trace `a000dd9ed2482292476b02aca9bb85c5` has 35 Go/Python spans, one run ID, five scenario/trial IDs, attempt 1, dataset 6, and evaluator v5. All 15,743 pre-change native database row fingerprints across 23 tables remain present; new verification rows were added. Published v5 and evaluator-v4 hashes remain `59f6e65240fe035c0c7e4ee629f3d2d8082471cdeb3201c4e8d119724a7f654b` and `41b78fbd23305cea7c3714a782f95c615c97ed349ec1daae1d4605ac54cc635c`. One existing Pydantic AI warning says reasoning ignores `temperature` and `top_p` in a mocked Groq test. V6 supports the offline reference agent only; live-model scoring of these cases is unverified.
+  - **Representativeness extension (2026-11-26):** The coverage audit in README maps multi-step dependencies, ambiguity, clarification, policy conflict, authorization, changing intent, stale state, partial completion, concurrent changes, impossible objectives, and redundancy. Published dataset v7 (`145bcd531fe6200956cee73d0e2e953ee157dbe14be01fcbf101327c36ffcefe`) adds two source-visible development cases with distinct families and prior-case links: an unanswered refund clarification and an approved address correction plus fee refund. Its independent path oracle (`79547acf6c20c34135866b94b0bdcd17c2d26a4697bf9d862b203371b1f452ce`) was recorded before reference-agent execution. Evaluator v6 (`f8852a831d2bf0c7c9041c8d45f83efd8b72254ddb57fc5dba54a20d51e713c3`) extends the existing trusted-state checks; tool schema v2 is reused. Scenarios specify initial state, public objective, policies, available information, required state/evidence, valid alternatives, prohibited effects, and PASS/FAIL/INDETERMINATE conditions. Versioned SQL guards accept v7 operation identities and results. Earlier dataset/evaluator bytes remain unchanged. The v7 offline reference agent and valid/negative/incomplete controls pass; aggregate export and offline replay recompute from authenticated trial evidence. The protocol cannot represent arbitrary changing intent or concurrent external writes; the v6 scripted reply is not a general user simulator. V7 evaluator-quality status is explicitly unavailable until an independent quality population for evaluator v6 is published. The existing T10 matched Groq plan remains on its pinned v5 cases; no paid request was made.
 
 ## 6. Real-model experiments and statistical evaluation
 
@@ -751,6 +752,40 @@ requires separate live-model budget authorization. T18 can use T16's measured
 local workload and recovery results.
 
 ## Developer platform milestones
+
+- [x] **Evaluation transparency and grader validation v1.** Keep the supported
+  customer-support datasets and deterministic evaluator as the scope. Expose a
+  private, versioned trial contract and a read-only capability preflight before
+  execution. Show verdict reasons, observation coverage, and exact metric
+  denominators in the existing scorecard. Recompute the independent 44-case
+  oracle confusion matrix and verify the external HTTP path, export, offline
+  replay, and preservation gates. No new agent domain or hosted route was added.
+  - **Acceptance evidence (2026-11-26):** The versioned 44-case independent
+    oracle yields a complete 3×3 matrix and explicit finite-population rates;
+    evaluator quality is separate from agent success. Authorized API inspection
+    and the React scorecard expose versions, counts, definitions, and coverage.
+    The v2 aggregate bundle includes every trial's authenticated evidence and
+    recomputes the scorecard offline; altered claims, definitions, membership,
+    timing, and evidence fail. A live one-trial API scorecard exactly matched
+    its exported bundle, which verified and replayed offline. `make verify`
+    passed 787 Python, eight browser, and one Node test, plus Go package tests;
+    a separate Go JSON run counted 66 passes and one opt-in lifecycle skip.
+    The opt-in lifecycle passed separately with `-race` in a fresh database,
+    as did the API race tests and external HTTP conformance test. All 16,316
+    protected rows across 23 tables retained their fingerprints. Ruff,
+    contract checks, Go vet/build, web build, `git diff --check`, and credential
+    pattern scanning passed. Historical trial-only bundles cannot verify new
+    aggregate claims; the finalization clock remains a trusted observation.
+  - **Test database isolation correction (2026-11-26):** The test fixture
+    previously trusted any nonempty `TEST_DATABASE_URL`. A focused run pointed
+    it at the main local `agentproof` database, which applied 13 pending schema
+    migrations and added one execution-source snapshot. The main database now
+    has 27 migration records and five source snapshots; all 16,316 earlier
+    protected row fingerprints remain intact. Python and Go test setup now
+    verify an explicitly named test database before migration, and the opt-in
+    hosted lifecycle requires a fresh empty test database. Regression tests
+    reject the main database before connection or migration. The added main
+    database metadata is retained; no rollback or snapshot deletion was made.
 
 - [ ] **R2A — Authenticated projects and tenant isolation.** Add hosted-mode
   OIDC identity, project ownership, scoped credentials, and authorization tests
