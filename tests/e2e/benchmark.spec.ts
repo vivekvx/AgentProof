@@ -164,6 +164,18 @@ test("metric and comparison labels show missing evidence", async ({ page }) => {
     reported_cost_per_success_usd: { value: null, sample_count: 0, request_count: 5, success_count: 1 },
     inference_cost_usd: { value: 0.03, sample_count: 2 },
     cost_per_success_usd: { value: null, sample_count: 2, success_count: 1 },
+    evaluator_quality: {
+      schema_version: "evaluator-quality-v1", status: "AVAILABLE", oracle_id: "independent-oracle-v1",
+      dataset_version: 5, evaluator_version: 4, evaluated_cases: 9, excluded_cases: 1, population_cases: 10,
+      confusion_matrix: { PASS: { PASS: 1, FAIL: 1, INDETERMINATE: 1 }, FAIL: { PASS: 1, FAIL: 1, INDETERMINATE: 1 }, INDETERMINATE: { PASS: 1, FAIL: 1, INDETERMINATE: 1 } },
+      class_counts: { PASS: { expected: 3, observed: 3, correct: 1, evaluated_denominator: 9 }, FAIL: { expected: 3, observed: 3, correct: 1, evaluated_denominator: 9 }, INDETERMINATE: { expected: 3, observed: 3, correct: 1, evaluated_denominator: 9 } },
+      exact_agreement: { value: 1 / 3, numerator: 3, denominator: 9, unit: "cases", definition: "agreement / evaluated cases" },
+      false_pass: { value: 1 / 3, numerator: 2, denominator: 6, unit: "cases", definition: "false PASS / expected non-PASS" },
+      false_fail: { value: 1 / 3, numerator: 2, denominator: 6, unit: "cases", definition: "false FAIL / expected non-FAIL" },
+      indeterminate_agreement: { value: 1 / 3, numerator: 1, denominator: 3, unit: "cases", definition: "indeterminate agreement / expected indeterminate" },
+      unresolved_disagreements: 6, scope: "finite validation corpus; no universal accuracy claim",
+    },
+    measurement_definitions: { schema_version: "scorecard-measurements-v1", metrics: { task_success_rate: { definition: "conditional PASS / determinate trials", numerator: 1, denominator: 2, unit: "trials", status: "AVAILABLE" } } },
     notes: ["Descriptive only. Missing usage is unavailable."],
   };
   let responseMetrics = metrics;
@@ -196,6 +208,11 @@ test("metric and comparison labels show missing evidence", async ({ page }) => {
   await expect(page.getByTestId("business-fulfillment")).toHaveText("25.0%");
   await expect(page.getByTestId("token-usage")).toContainText("Input 33 · Output 7");
   await expect(page.getByTestId("estimated_cost_usd")).toHaveText("$0.030000");
+  await expect(page.getByTestId("evaluator-quality")).toContainText("9 evaluated / 10 population · 1 excluded");
+  await expect(page.getByTestId("evaluator-quality")).toContainText("false pass: 2 / 6 cases");
+  await expect(page.getByTestId("evaluator-quality")).toContainText("finite validation corpus; no universal accuracy claim");
+  await page.getByText("Metric definitions and uncertainty").click();
+  await expect(page.getByText("conditional PASS / determinate trials")).toBeVisible();
   await expect(page.getByText("Incomplete cost coverage")).toHaveCount(2);
   await page.getByLabel("Baseline evaluation").selectOption(baselineID);
   await page.getByLabel("Candidate evaluation").selectOption(candidateID);

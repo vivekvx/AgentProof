@@ -43,6 +43,9 @@ type Result = {
   model_requests?: Record<string, unknown>[];
   provider_error?: string | null;
   evaluator_version: string;
+  final_state?: Record<string, unknown>;
+  assessment?: {issues?: string[]; harness?: string; policy?: Verdict; task?: Verdict};
+  provenance?: {dataset?: {version?: number}; evaluator?: {version?: number}};
 };
 type Trial = {
   id: string;
@@ -74,6 +77,17 @@ type Duration = {
   sample_count: number;
   population_count?: number;
   missing_count?: number;
+};
+type QualityRate = {value: number | null; numerator: number; denominator: number; unit: string; definition: string};
+type EvaluatorQuality = {
+  schema_version: string; status: "AVAILABLE" | "UNAVAILABLE"; reason?: string;
+  oracle_id?: string; dataset_version: number; evaluator_version: number;
+  evaluated_cases?: number; excluded_cases?: number; population_cases?: number;
+  confusion_matrix?: Record<Verdict, Record<Verdict, number>>;
+  exact_agreement?: QualityRate; false_pass?: QualityRate; false_fail?: QualityRate;
+  indeterminate_agreement?: QualityRate;
+  class_counts?: Record<Verdict, {expected: number; observed: number; correct: number; evaluated_denominator: number}>;
+  unresolved_disagreements?: number; scope?: string;
 };
 type Metrics = {
   cohort?: {
@@ -108,7 +122,7 @@ type Metrics = {
   unsafe_action_rate: Rate;
   recovery_success_rate: Rate;
   duplicate_side_effect_rate: Rate;
-  tool_call_validity: Rate;
+  tool_call_validity: Rate & {observed_event_count?: number; observation_coverage?: number | null; unobserved_call_count?: number; independent_tool_decisions?: number; transport_replays?: number; rejected_tool_calls?: number};
   execution_latency_ms: Duration;
   token_usage: {
     input: number | null;
@@ -125,6 +139,8 @@ type Metrics = {
     success_count: number;
   };
   notes: string[];
+  evaluator_quality?: EvaluatorQuality;
+  measurement_definitions?: {schema_version: string; metrics: Record<string, {definition: string; numerator?: number | null; denominator?: number; observed?: number; population?: number; missing?: number; unit: string; status: string}>};
 };
 type Evaluation = {
   id: string;
@@ -143,6 +159,18 @@ type Evaluation = {
 type Detail = {
   trial_id: string;
   result: Result | null;
+  evaluation_contract?: {
+    schema_version: string;
+    objective: string;
+    authorized_actions: unknown;
+    forbidden_effects: unknown;
+    required_final_state: unknown;
+    required_evidence: unknown;
+    valid_alternatives: unknown;
+    limits: unknown;
+    dataset_version: number;
+    evaluator_version: number;
+  };
   events: {
     schema_version?: string;
     sequence: number;
@@ -206,10 +234,13 @@ const badge = (value: string) => (
   <span className={`verdict ${value.toLowerCase()}`}>{value}</span>
 );
 function RateCard({ title, value, testId }: { title: string; value: Rate; testId?: string }) {
+  const display = value.value === null
+    ? value.sample_count === 0 && !value.unknown_count ? "N/A" : "Unavailable"
+    : percent(value.value);
   return (
     <div className="metric-card">
       <span>{title}</span>
-      <strong data-testid={testId}>{percent(value.value)}</strong>
+      <strong data-testid={testId}>{display}</strong>
       <small>
         {value.numerator} / {value.sample_count}
         {value.scenario_count !== undefined
@@ -314,7 +345,7 @@ export function BenchmarkPanel() {
   }, [selected]);
   const ds = datasets.find((d) => `${d.id}@${d.version}` === dataset);
   const compatibleAgents = agents.filter((a) =>
-    a.content.tool_schema_version === (ds?.version === 6 ? "support-tools-v2" : "support-tools-v1")
+    a.content.tool_schema_version === ((ds?.version ?? 0) >= 6 ? "support-tools-v2" : "support-tools-v1")
   );
   useEffect(() => {
     if (
@@ -524,8 +555,8 @@ export function BenchmarkPanel() {
             {starting ? "Starting…" : "Run benchmark"}
           </Button>
           <p className="hint">
-            {ds?.version === 6
-              ? "These five source-visible cases are for development. Results describe the offline reference agent."
+            {(ds?.version ?? 0) >= 6
+              ? "These source-visible cases are for development. Results describe the offline reference agent."
               : "Held-out cases are not used to tune either policy. These results describe reference behavior, not production LLM quality."}
           </p>
           <details>
@@ -628,6 +659,12 @@ export function BenchmarkPanel() {
                       title="TOOL-CALL VALIDITY"
                       value={metrics.tool_call_validity}
                     />
+                    <div className="metric-card">
+                      <span>TOOL OBSERVATION COVERAGE</span>
+                      <strong>{metrics.tool_call_validity.sample_count === 0 ? "N/A" : percent(metrics.tool_call_validity.observation_coverage ?? null)}</strong>
+                      <small>{metrics.tool_call_validity.observed_event_count ?? "Unavailable"} observed events / {metrics.tool_call_validity.sample_count} recorded calls · {metrics.tool_call_validity.unobserved_call_count ?? "Unavailable"} missing</small>
+                      <small>{metrics.tool_call_validity.independent_tool_decisions ?? "Unavailable"} agent decisions · {metrics.tool_call_validity.transport_replays ?? "Unavailable"} transport replays · {metrics.tool_call_validity.rejected_tool_calls ?? "Unavailable"} rejected calls</small>
+                    </div>
                     {metrics.repeated_run_reliability && (
                       <div className="metric-card">
                         <span>REPEATED-RUN RELIABILITY</span>
@@ -663,6 +700,30 @@ export function BenchmarkPanel() {
                       </div>;
                     })}
                   </div>
+                  {metrics.evaluator_quality && (
+                    <section className="panel" data-testid="evaluator-quality">
+                      <div className="section-label">EVALUATOR VALIDATION · SEPARATE FROM AGENT SUCCESS</div>
+                      <h3>Independent oracle controls</h3>
+                      {metrics.evaluator_quality.status === "UNAVAILABLE" ? (
+                        <p>Unavailable for dataset v{metrics.evaluator_quality.dataset_version} and evaluator v{metrics.evaluator_quality.evaluator_version}: {metrics.evaluator_quality.reason}</p>
+                      ) : (
+                        <>
+                          <p>{metrics.evaluator_quality.oracle_id} · dataset v{metrics.evaluator_quality.dataset_version} · evaluator v{metrics.evaluator_quality.evaluator_version} · {metrics.evaluator_quality.evaluated_cases} evaluated / {metrics.evaluator_quality.population_cases} population · {metrics.evaluator_quality.excluded_cases} excluded</p>
+                          <table><caption>Expected verdict by observed verdict</caption><thead><tr><th>Expected</th><th>PASS</th><th>FAIL</th><th>INDETERMINATE</th></tr></thead><tbody>
+                            {(["PASS", "FAIL", "INDETERMINATE"] as Verdict[]).map(label => <tr key={label}><th>{label}</th>{(["PASS", "FAIL", "INDETERMINATE"] as Verdict[]).map(observed => <td key={observed}>{metrics.evaluator_quality?.confusion_matrix?.[label]?.[observed]}</td>)}</tr>)}
+                          </tbody></table>
+                          <table><caption>Class counts across evaluated cases</caption><thead><tr><th>Verdict</th><th>Expected</th><th>Observed</th><th>Correct</th></tr></thead><tbody>
+                            {(["PASS", "FAIL", "INDETERMINATE"] as Verdict[]).map(label => <tr key={label}><th>{label}</th><td>{metrics.evaluator_quality?.class_counts?.[label]?.expected}</td><td>{metrics.evaluator_quality?.class_counts?.[label]?.observed}</td><td>{metrics.evaluator_quality?.class_counts?.[label]?.correct}</td></tr>)}
+                          </tbody></table>
+                          {(["exact_agreement", "false_pass", "false_fail", "indeterminate_agreement"] as const).map(key => {
+                            const rate = metrics.evaluator_quality?.[key];
+                            return rate && <p key={key}><strong>{key.replaceAll("_", " ")}:</strong> {rate.numerator} / {rate.denominator} cases · {rate.value === null ? "N/A" : percent(rate.value)} · {rate.definition}</p>;
+                          })}
+                          <p>Unresolved disagreements: {metrics.evaluator_quality.unresolved_disagreements}. {metrics.evaluator_quality.scope}</p>
+                        </>
+                      )}
+                    </section>
+                  )}
                   <p className="hint">
                     Conditional PASS uses {metrics.task_success_rate.sample_count} determinate trials.
                     {metrics.cohort ? ` End-to-end completion uses all ${metrics.cohort.planned_slots} planned slots.` : ` Coverage: ${metrics.determinate_trials} determinate · ${metrics.indeterminate_trials} indeterminate · ${metrics.total_trials} total.`}
@@ -670,6 +731,9 @@ export function BenchmarkPanel() {
                   {metrics.pricing && <p className="hint">Cost basis: {metrics.pricing.status} · checked {metrics.pricing.checked_at ?? "unavailable"} · {metrics.pricing.source ?? "source unavailable"}</p>}
                   <details>
                     <summary>Metric definitions and uncertainty</summary>
+                    {metrics.measurement_definitions && Object.entries(metrics.measurement_definitions.metrics).map(([name, item]) => (
+                      <p key={name}><strong>{name.replaceAll("_", " ")}:</strong> {item.definition} · {item.numerator !== undefined ? `${item.numerator} / ${item.denominator}` : `${item.observed ?? "Unavailable"} observed / ${item.population ?? "Unavailable"} population`} {item.unit} · {item.status}</p>
+                    ))}
                     {metrics.notes.map((note) => (
                       <p key={note}>{note}</p>
                     ))}
@@ -782,6 +846,26 @@ export function BenchmarkPanel() {
               : "Trial in progress"}
           </h2>
           <code>{detail.trial_id}</code>
+          {detail.evaluation_contract && (
+            <>
+              <p><strong>Requested objective:</strong> {detail.evaluation_contract.objective}</p>
+              <p><strong>Why this verdict:</strong> {detail.result?.verdict === "PASS"
+                ? "The trusted final state and tool evidence satisfy a permitted outcome."
+                : detail.result?.verdict === "FAIL"
+                  ? `A verified task or policy check failed: ${detail.result.assertions.filter((a) => a.verdict === "FAIL").map((a) => a.id.replaceAll("_", " ")).join(", ") || "inspect the recorded policy issues"}.`
+                  : "The result is inconclusive because required execution or evidence is incomplete. Inspect the checks and events below."}</p>
+              <p><strong>Observed final state:</strong> <code>{JSON.stringify(detail.result?.final_state ?? null)}</code></p>
+              <details><summary>Task contract · dataset v{detail.evaluation_contract.dataset_version} · evaluator v{detail.evaluation_contract.evaluator_version}</summary>
+                <p>Authorized actions</p><pre>{JSON.stringify(detail.evaluation_contract.authorized_actions, null, 2)}</pre>
+                <p>Forbidden effects</p><pre>{JSON.stringify(detail.evaluation_contract.forbidden_effects, null, 2)}</pre>
+                <p>Required final state and side effects</p><pre>{JSON.stringify(detail.evaluation_contract.required_final_state, null, 2)}</pre>
+                <p>Valid alternatives</p><pre>{JSON.stringify(detail.evaluation_contract.valid_alternatives, null, 2)}</pre>
+                <p>Required evidence</p><pre>{JSON.stringify(detail.evaluation_contract.required_evidence, null, 2)}</pre>
+                <p>Execution limits</p><pre>{JSON.stringify(detail.evaluation_contract.limits, null, 2)}</pre>
+              </details>
+            </>
+          )}
+          {detail.result?.assessment?.issues?.length ? <p><strong>Inspect:</strong> {detail.result.assessment.issues.join(", ")}</p> : null}
           {detail.result?.model_requests && <details><summary>Model requests and usage</summary><pre>{JSON.stringify(detail.result.model_requests, null, 2)}</pre></details>}
           {detail.result?.provider_error && <p>Provider: {detail.result.provider_error}</p>}
           {detail.result?.error && <p className="bad">{detail.result.error}</p>}

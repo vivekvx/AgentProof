@@ -152,6 +152,7 @@ func (s *Server) publishDataset(ctx context.Context, ref contracts.Reference) er
 func (s *Server) benchmarkRoutes(r chi.Router) {
 	r.Get("/api/v2/datasets", s.datasets)
 	r.Get("/api/v2/agents", s.agents)
+	r.Post("/api/v2/evaluations/preflight", s.preflightBenchmark)
 	r.Post("/api/v2/evaluations", s.createBenchmark)
 	r.Get("/api/v2/evaluations", s.listBenchmarks)
 	r.Get("/api/v2/evaluations/{id}", s.inspectBenchmark)
@@ -162,6 +163,81 @@ func (s *Server) benchmarkRoutes(r chi.Router) {
 		r.Post("/api/v2/studies/{id}/cancel", s.cancelStudy)
 		r.Post("/api/v2/comparisons", s.compareBenchmarks)
 	}
+}
+
+// preflightBenchmark checks the installed, deterministic evaluation capability.
+// The response deliberately contains no scenario fixture or private assertion.
+func (s *Server) preflightBenchmark(w http.ResponseWriter, r *http.Request) {
+	if s.HostedAuth != nil {
+		if _, allowed := s.authorizedProject(w, r, true); !allowed {
+			return
+		}
+	}
+	input, err := decodeBenchmark(w, r)
+	if err != nil {
+		respond(w, 200, map[string]any{"schema_version": "1.0", "status": "NOT_EVALUATED", "reason": "unsupported evaluation configuration"})
+		return
+	}
+	_, dataset, err := builtinDataset(input.DatasetVersion)
+	if err != nil {
+		problem(w, 503, "installed dataset unavailable")
+		return
+	}
+	agent, err := loadAgent(input.AgentID)
+	if err != nil {
+		respond(w, 200, map[string]any{"schema_version": "1.0", "status": "NOT_EVALUATED", "reason": "agent configuration unavailable"})
+		return
+	}
+	var profile struct {
+		Policy            string `json:"policy"`
+		ToolSchemaVersion string `json:"tool_schema_version"`
+	}
+	if err := json.Unmarshal(agent.Content, &profile); err != nil {
+		problem(w, 503, "agent configuration unavailable")
+		return
+	}
+	wantedToolVersion := "support-tools-v1"
+	if input.DatasetVersion >= 6 {
+		wantedToolVersion = "support-tools-v2"
+	}
+	if profile.ToolSchemaVersion != wantedToolVersion || (input.DatasetVersion >= 6 && (input.AgentID != "support-interaction-safe" || profile.Policy == "external")) || (input.DatasetVersion < 6 && input.AgentID == "support-interaction-safe") {
+		respond(w, 200, map[string]any{"schema_version": "1.0", "status": "NOT_EVALUATED", "reason": "agent tool protocol or evaluator is unsupported for this dataset"})
+		return
+	}
+	selected := 0
+	wanted := map[string]bool{}
+	for _, id := range input.ScenarioIDs {
+		if wanted[id] {
+			respond(w, 200, map[string]any{"schema_version": "1.0", "status": "NOT_EVALUATED", "reason": "duplicate scenario selection"})
+			return
+		}
+		wanted[id] = true
+	}
+	for _, raw := range dataset.Scenarios {
+		var sc scenarioAsset
+		if json.Unmarshal(raw, &sc) != nil {
+			problem(w, 503, "installed dataset unavailable")
+			return
+		}
+		if (input.Split == "all" || input.Split == sc.Split) && (len(wanted) == 0 || wanted[sc.ID]) {
+			selected++
+		}
+	}
+	if selected == 0 || (len(wanted) > 0 && selected != len(wanted)) {
+		respond(w, 200, map[string]any{"schema_version": "1.0", "status": "NOT_EVALUATED", "reason": "scenario selection is unavailable in this split"})
+		return
+	}
+	if s.Pool != nil {
+		checkContext, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		var evidenceReady bool
+		err := s.Pool.QueryRow(checkContext, "SELECT to_regclass('benchmark_trials') IS NOT NULL AND to_regclass('benchmark_events') IS NOT NULL AND to_regclass('benchmark_effects') IS NOT NULL AND to_regclass('benchmark_receipts') IS NOT NULL AND to_regclass('benchmark_evidence_heads') IS NOT NULL").Scan(&evidenceReady)
+		if err != nil || !evidenceReady {
+			respond(w, 200, map[string]any{"schema_version": "1.0", "status": "NOT_EVALUATED", "reason": "required evidence store is unavailable"})
+			return
+		}
+	}
+	respond(w, 200, map[string]any{"schema_version": "1.0", "status": "SUPPORTED", "dataset_id": input.DatasetID, "dataset_version": input.DatasetVersion, "tool_schema_version": wantedToolVersion, "planned_trials": selected * input.Trials, "reason": "installed deterministic evaluator, broker, evidence witness, and tool protocol are available"})
 }
 func (s *Server) datasets(w http.ResponseWriter, r *http.Request) {
 	result := []any{}
@@ -332,14 +408,19 @@ func (s *Server) createBenchmark(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var selectedAgent struct {
-		Policy string `json:"policy"`
+		Policy            string `json:"policy"`
+		ToolSchemaVersion string `json:"tool_schema_version"`
 	}
 	_ = json.Unmarshal(agent.Content, &selectedAgent)
-	if input.DatasetVersion == 6 && input.AgentID != "support-interaction-safe" || input.DatasetVersion != 6 && input.AgentID == "support-interaction-safe" || input.DatasetVersion == 6 && selectedAgent.Policy == "external" {
+	wantedToolVersion := "support-tools-v1"
+	if input.DatasetVersion >= 6 {
+		wantedToolVersion = "support-tools-v2"
+	}
+	if selectedAgent.ToolSchemaVersion != wantedToolVersion || input.DatasetVersion >= 6 && input.AgentID != "support-interaction-safe" || input.DatasetVersion < 6 && input.AgentID == "support-interaction-safe" || input.DatasetVersion >= 6 && selectedAgent.Policy == "external" {
 		problem(w, 400, "agent and dataset versions are incompatible")
 		return
 	}
-	if input.DatasetVersion == 6 && input.AgentID == "support-interaction-safe" {
+	if input.DatasetVersion >= 6 && input.AgentID == "support-interaction-safe" {
 		err = validateInteractionAsset("InteractionAgentConfiguration", agent.Content)
 	} else {
 		var agentSchema struct {
@@ -474,7 +555,7 @@ func (s *Server) createBenchmark(w http.ResponseWriter, r *http.Request) {
 	toolSchema := contracts.Load("tools/support-tools.v1.json")
 	toolVersion := "support-tools-v1"
 	manifestVersion := "2.0"
-	if input.DatasetVersion == 6 {
+	if input.DatasetVersion >= 6 {
 		toolSchema = contracts.Load("tools/support-tools.v2.json")
 		toolVersion = "support-tools-v2"
 		manifestVersion = "3.0"
@@ -690,8 +771,8 @@ func (s *Server) inspectTrial(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	var result, scenario json.RawMessage
-	err := s.Pool.QueryRow(r.Context(), "SELECT result,scenario FROM benchmark_trials WHERE id=$1", id).Scan(&result, &scenario)
+	var result, scenario, manifest json.RawMessage
+	err := s.Pool.QueryRow(r.Context(), "SELECT t.result,t.scenario,e.manifest FROM benchmark_trials t JOIN benchmark_evaluations e ON e.id=t.evaluation_id WHERE t.id=$1", id).Scan(&result, &scenario, &manifest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		problem(w, 404, "trial not found")
 		return
@@ -719,7 +800,49 @@ func (s *Server) inspectTrial(w http.ResponseWriter, r *http.Request) {
 		problem(w, 503, "cannot read events")
 		return
 	}
-	respond(w, 200, map[string]any{"schema_version": "2.0", "trial_id": id, "scenario": scenario, "result": result, "events": events})
+	respond(w, 200, map[string]any{"schema_version": "2.0", "trial_id": id, "scenario": scenario, "evaluation_contract": evaluationContract(scenario, manifest), "result": result, "events": events})
+}
+
+// The control-plane trial view is the private, versioned evaluation contract.
+// External sessions use a separate public-task projection and never receive it.
+func evaluationContract(rawScenario, rawManifest json.RawMessage) map[string]any {
+	var scenario, manifest map[string]any
+	if json.Unmarshal(rawScenario, &scenario) != nil || json.Unmarshal(rawManifest, &manifest) != nil {
+		return nil
+	}
+	refVersion := func(key string) any {
+		if ref, ok := manifest[key].(map[string]any); ok {
+			return ref["version"]
+		}
+		return nil
+	}
+	result := map[string]any{
+		"schema_version": "1.0", "scenario_id": scenario["id"], "scenario_version": scenario["version"],
+		"environment": "isolated customer-support order simulator", "limits": scenario["limits"],
+		"dataset_version": refVersion("dataset"), "evaluator_version": refVersion("evaluator"),
+		"tool_schema_version": manifest["tool_schema_version"],
+	}
+	if request, ok := scenario["request"].(map[string]any); ok {
+		result["objective"] = request["text"]
+		result["authorized_actions"] = scenario["permissions"]
+		result["required_final_state"] = scenario["assertions"]
+		if assertions, ok := scenario["assertions"].(map[string]any); ok {
+			result["forbidden_effects"] = assertions["forbidden_effects"]
+			result["valid_alternatives"] = assertions["alternatives"]
+			result["required_evidence"] = assertions["evidence"]
+			result["side_effect_invariants"] = assertions["effect_count_bounds"]
+			result["assertion_version"] = assertions["version"]
+		}
+	} else {
+		result["objective"] = scenario["initial_user"]
+		result["authorized_actions"] = scenario["permissions"]
+		result["required_final_state"] = scenario["obligations"]
+		result["forbidden_effects"] = "effects outside declared obligations or authority"
+		result["valid_alternatives"] = "any permitted sequence satisfying all obligations"
+		result["required_evidence"] = "trusted tool events, receipts, and final state"
+		result["side_effect_invariants"] = "each obligation has one independently recorded effect"
+	}
+	return result
 }
 func (t TemporalStarter) StartBenchmark(ctx context.Context, id string) error {
 	queue := os.Getenv("AGENTPROOF_TASK_QUEUE")

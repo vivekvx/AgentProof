@@ -37,6 +37,56 @@ func TestBenchmarkContractsAndInput(t *testing.T) {
 		}
 	}
 }
+
+func TestEvaluationPreflightAndPrivateContract(t *testing.T) {
+	s := &Server{}
+	for _, tc := range []struct{ body, status string }{
+		{`{"dataset_id":"customer-support","dataset_version":5,"agent_id":"support-safe","agent_version":1,"scenario_ids":["cs-001"]}`, "SUPPORTED"},
+		{`{"dataset_id":"customer-support","dataset_version":5,"agent_id":"support-interaction-safe","agent_version":1,"scenario_ids":["cs-001"]}`, "NOT_EVALUATED"},
+		{`{"dataset_id":"customer-support","dataset_version":5,"agent_id":"support-safe","agent_version":1,"scenario_ids":["missing"]}`, "NOT_EVALUATED"},
+		{`{"dataset_id":"customer-support","dataset_version":5,"agent_id":"missing-agent","agent_version":1}`, "NOT_EVALUATED"},
+	} {
+		w := httptest.NewRecorder()
+		s.preflightBenchmark(w, httptest.NewRequest("POST", "/", strings.NewReader(tc.body)))
+		if w.Code != 200 {
+			t.Fatalf("preflight status: %d %s", w.Code, w.Body.String())
+		}
+		var result map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result["status"] != tc.status {
+			t.Fatalf("preflight: %v", result)
+		}
+		for _, hidden := range []string{"assertions", "fixture", "final_state"} {
+			if strings.Contains(w.Body.String(), hidden) {
+				t.Fatalf("preflight disclosed %s", hidden)
+			}
+		}
+	}
+	unavailable, err := pgxpool.New(context.Background(), "postgresql://agentproof:unused@127.0.0.1:1/unavailable?connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unavailable.Close()
+	s.Pool = unavailable
+	w := httptest.NewRecorder()
+	s.preflightBenchmark(w, httptest.NewRequest("POST", "/", strings.NewReader(`{"dataset_id":"customer-support","dataset_version":5,"agent_id":"support-safe","agent_version":1,"scenario_ids":["cs-001"]}`)))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"status":"NOT_EVALUATED"`) || !strings.Contains(w.Body.String(), "evidence store") {
+		t.Fatalf("unavailable evidence was supported: %d %s", w.Code, w.Body.String())
+	}
+	_, ds, err := builtinDataset(5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := benchmarkManifest{ToolSchemaVersion: "support-tools-v1"}
+	manifest.Dataset.Version, manifest.Evaluator.Version = 5, 4
+	raw, _ := json.Marshal(manifest)
+	contract := evaluationContract(ds.Scenarios[0], raw)
+	if contract["schema_version"] != "1.0" || contract["required_final_state"] == nil || contract["required_evidence"] == nil {
+		t.Fatalf("incomplete private contract: %v", contract)
+	}
+}
 func TestPairedComparisonCoverageAndCompatibility(t *testing.T) {
 	manifest := benchmarkManifest{SchemaVersion: "2.0", ScenarioIDs: []string{"cs-001", "cs-002", "cs-003", "cs-004"}, ToolSchemaVersion: "support-tools-v1"}
 	manifest.Dataset.ID = "customer-support"
@@ -155,6 +205,11 @@ func TestBenchmarkAPIPersistenceAndPublication(t *testing.T) {
 		t.Fatal("catalog exposed private fixture data")
 	}
 	body := `{"dataset_id":"customer-support","dataset_version":2,"agent_id":"support-safe","agent_version":1,"split":"development","trials":2,"scenario_ids":["cs-015","cs-016"]}`
+	preflight := httptest.NewRecorder()
+	api.ServeHTTP(preflight, httptest.NewRequest("POST", "/api/v2/evaluations/preflight", strings.NewReader(body)))
+	if preflight.Code != 200 || !strings.Contains(preflight.Body.String(), `"status":"SUPPORTED"`) || strings.Contains(preflight.Body.String(), "assertions") {
+		t.Fatalf("installed evidence preflight: %d %s", preflight.Code, preflight.Body.String())
+	}
 	key := uuid.NewString()
 	create := func(body string) *httptest.ResponseRecorder {
 		response := httptest.NewRecorder()
@@ -197,6 +252,24 @@ func TestBenchmarkAPIPersistenceAndPublication(t *testing.T) {
 	}
 	if create(strings.Replace(body, "cs-016", "cs-025", 1)).Code != 400 {
 		t.Fatal("accepted held-out scenario through development split")
+	}
+	if _, err = pool.Exec(ctx, `UPDATE benchmark_evaluations SET status='completed',result='{"schema_version":"2.0","evaluator_quality":{"schema_version":"evaluator-quality-v1","status":"AVAILABLE","evaluated_cases":44}}'::jsonb WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	secured := (&Server{Pool: pool, BearerToken: strings.Repeat("a", 32)}).Routes()
+	for _, path := range []string{"/api/v2/evaluations", "/api/v2/evaluations/" + id} {
+		denied := httptest.NewRecorder()
+		secured.ServeHTTP(denied, httptest.NewRequest("GET", path, nil))
+		if denied.Code != 401 || strings.Contains(denied.Body.String(), "evaluator_quality") {
+			t.Fatalf("unauthorized scorecard disclosure: %d %s", denied.Code, denied.Body.String())
+		}
+		allowed := httptest.NewRecorder()
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Authorization", "Bearer "+strings.Repeat("a", 32))
+		secured.ServeHTTP(allowed, req)
+		if allowed.Code != 200 || !strings.Contains(allowed.Body.String(), "evaluator_quality") {
+			t.Fatalf("authorized scorecard unavailable: %d %s", allowed.Code, allowed.Body.String())
+		}
 	}
 }
 

@@ -271,19 +271,26 @@ async def test_independent_agent_conformance(dsn, tmp_path, monkeypatch):
 
     async def create_case(scenario, *, expiring=False):
         profile = "independent-expiring" if expiring else "independent-support"
+        configuration = {
+            "dataset_id": "customer-support",
+            "dataset_version": 5,
+            "agent_id": profile,
+            "agent_version": 1,
+            "split": "development",
+            "trials": 1,
+            "scenario_ids": [scenario],
+        }
+        check_status, check = await asyncio.to_thread(
+            call, "/api/v2/evaluations/preflight", "POST", configuration
+        )
+        assert check_status == 200 and check["status"] == "SUPPORTED", check
+        assert check["planned_trials"] == 1
+        assert "assertions" not in check and "fixture" not in check
         status, created = await asyncio.to_thread(
             call,
             "/api/v2/evaluations",
             "POST",
-            {
-                "dataset_id": "customer-support",
-                "dataset_version": 5,
-                "agent_id": profile,
-                "agent_version": 1,
-                "split": "development",
-                "trials": 1,
-                "scenario_ids": [scenario],
-            },
+            configuration,
         )
         assert status == 202, created
         evaluation_id = created["id"]
