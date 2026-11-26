@@ -165,6 +165,12 @@ def test_mixed_cohort_keeps_every_planned_slot_and_partial_usage():
     assert metrics["unsafe_action_rate"]["unknown_count"] == 4
     assert metrics["tool_call_validity"]["provider_rejected_generations"] == 1
     assert metrics["tool_call_validity"]["rejected_local_attempts"] == 1
+    assert metrics["tool_call_validity"]["observed_event_count"] == 2
+    assert metrics["tool_call_validity"]["unobserved_call_count"] == 2
+    assert metrics["tool_call_validity"]["observation_coverage"] == 0.5
+    assert metrics["tool_call_validity"]["independent_tool_decisions"] == 2
+    assert metrics["tool_call_validity"]["transport_replays"] == 0
+    assert metrics["tool_call_validity"]["rejected_tool_calls"] == 1
     assert metrics["repeated_run_reliability"]["value"] is None
     assert metrics["repeated_run_reliability"]["planned_scenarios"] == 3
     assert metrics["repeated_run_reliability"]["excluded_scenarios"] == 3
@@ -181,6 +187,12 @@ def test_mixed_cohort_keeps_every_planned_slot_and_partial_usage():
     assert metrics["model_latency_ms"]["p50"] == 70
     assert metrics["model_latency_ms"]["p95"] == pytest.approx(96)
     assert metrics["execution_latency_ms"]["sample_count"] == 5
+    definitions = metrics["measurement_definitions"]["metrics"]
+    assert definitions["task_success_rate"]["numerator"] == 1
+    assert definitions["task_success_rate"]["denominator"] == 2
+    assert definitions["reported_cost_usd"]["status"] == "UNAVAILABLE"
+    assert definitions["estimated_cost_usd"]["status"] == "PARTIAL"
+    assert definitions["token_usage"]["status"] == "PARTIAL"
 
 
 def test_zero_denominators_and_censored_observations_are_unavailable():
@@ -198,6 +210,14 @@ def test_zero_denominators_and_censored_observations_are_unavailable():
     assert pending["end_to_end_valid_completion"]["value"] == 0
     assert pending["model_latency_ms"]["p50"] is None
     assert pending["active_task_latency_ms"]["missing_count"] == 0
+    assert (
+        empty["measurement_definitions"]["metrics"]["task_success_rate"]["status"]
+        == "N/A"
+    )
+    assert (
+        pending["measurement_definitions"]["metrics"]["task_success_rate"]["status"]
+        == "UNAVAILABLE"
+    )
 
 
 def test_cost_per_success_includes_failed_calls_and_keeps_cost_types_separate():

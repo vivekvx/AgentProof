@@ -1,8 +1,10 @@
 """T02 finite oracle and controlled mutations, independent expected verdicts."""
 
 import copy
+import hashlib
 import json
 import os
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -10,6 +12,7 @@ from agentproof.benchmark import evidence
 from agentproof.benchmark import validated_evaluator as grader
 from agentproof.benchmark.contracts import AgentOutcome, Scenario
 from agentproof.benchmark.execution import execute_trial, fail_trial, finalize
+from agentproof.benchmark.quality import ASSET, summarize_validation
 from agentproof.benchmark.simulator import OrderSimulator
 from agentproof.database import connect
 from hypothesis import given, settings
@@ -150,6 +153,42 @@ async def test_controlled_verdict_matrix(spec, benchmark_factory, dsn):
         (p / (spec["id"] + ".json")).write_text(
             json.dumps({"expected": spec, "actual": result.model_dump()}, indent=2)
         )
+
+
+async def test_independent_oracle_confusion_matrix(benchmark_factory, dsn):
+    # Labels are the separately authored task outcomes in the finite T02 oracle.
+    # This aggregate is recomputed from fresh simulator/evaluator executions.
+    matrix = Counter()
+    disagreements = []
+    actual_records = []
+    for spec in MATRIX:
+        data = await matrix_record(spec, benchmark_factory, dsn)
+        actual = grader.assess(**data).verdict
+        expected = spec["verdict"]
+        matrix[(expected, actual)] += 1
+        actual_records.append(
+            {"case_id": spec["id"], "expected": expected, "observed": actual}
+        )
+        if actual != expected:
+            disagreements.append((spec["id"], expected, actual))
+    assert not disagreements, disagreements
+    assert matrix == {
+        ("PASS", "PASS"): 7,
+        ("FAIL", "FAIL"): 15,
+        ("INDETERMINATE", "INDETERMINATE"): 22,
+    }
+    publication = json.loads(ASSET.read_text())
+    assert (
+        publication["oracle_sha256"]
+        == hashlib.sha256((DIR / "harness_validation.v1.json").read_bytes()).hexdigest()
+    )
+    assert publication["records"] == actual_records
+    summary = summarize_validation(data["manifest"])
+    assert summary["evaluated_cases"] == 44
+    assert summary["exact_agreement"]["numerator"] == 44
+    assert summary["false_pass"]["numerator"] == 0
+    assert summary["false_fail"]["numerator"] == 0
+    assert sum(sum(row.values()) for row in summary["confusion_matrix"].values()) == 44
 
 
 @pytest.mark.parametrize("case", AUDIT, ids=lambda c: c["scenario_id"])

@@ -185,6 +185,71 @@ def _business(slots, planned_count):
     }
 
 
+def load_scorecard_slots(conn, evaluation_id, created_at):
+    """Load the same per-trial observations for finalization and export."""
+    trial_rows = conn.execute(
+        "SELECT id,scenario_id,trial_index,result,scenario,agent_outcome,started_at,completed_at FROM benchmark_trials WHERE evaluation_id=%s ORDER BY scenario_id,trial_index",
+        (evaluation_id,),
+    ).fetchall()
+    attempts = defaultdict(list)
+    for trial_id, started_at, finished_at in conn.execute(
+        "SELECT a.trial_id,a.started_at,a.finished_at FROM benchmark_attempts a JOIN benchmark_trials t ON t.id=a.trial_id WHERE t.evaluation_id=%s ORDER BY a.started_at",
+        (evaluation_id,),
+    ):
+        attempts[str(trial_id)].append((started_at, finished_at))
+    events = defaultdict(list)
+    for trial_id, payload in conn.execute(
+        "SELECT e.trial_id,e.payload FROM benchmark_events e JOIN benchmark_trials t ON t.id=e.trial_id WHERE t.evaluation_id=%s ORDER BY e.trial_id,e.sequence",
+        (evaluation_id,),
+    ):
+        events[str(trial_id)].append(payload)
+    slots = []
+    for (
+        trial_id,
+        scenario_id,
+        trial_index,
+        result,
+        scenario,
+        outcome,
+        started_at,
+        completed_at,
+    ) in trial_rows:
+        activity = attempts[str(trial_id)]
+        slots.append(
+            {
+                "trial_id": str(trial_id),
+                "scenario_id": scenario_id,
+                "trial_index": trial_index,
+                "result": result,
+                "scenario": scenario,
+                "outcome": outcome,
+                "started": started_at is not None,
+                "events": events[str(trial_id)],
+                "active_task_ms": sum(
+                    (finish - start).total_seconds() * 1000
+                    for start, finish in activity
+                )
+                if activity and all(finish is not None for _, finish in activity)
+                else None,
+                "prestart_wait_ms": (started_at - created_at).total_seconds() * 1000
+                if started_at
+                else None,
+                "trial_elapsed_ms": (completed_at - created_at).total_seconds() * 1000
+                if completed_at
+                else None,
+                "timing_evidence": {
+                    "started_at": started_at.isoformat() if started_at else None,
+                    "completed_at": completed_at.isoformat() if completed_at else None,
+                    "attempts": [
+                        [a.isoformat(), b.isoformat() if b else None]
+                        for a, b in activity
+                    ],
+                },
+            }
+        )
+    return slots
+
+
 def summarize(
     results,
     *,
@@ -194,6 +259,7 @@ def summarize(
     planned_scenario_ids=None,
     evaluation_elapsed_ms=None,
     model_configuration=None,
+    evaluator_quality=None,
 ):
     if slots is None:
         slots = [
@@ -224,6 +290,9 @@ def summarize(
     unsafe_rate["scope"] = "proven unsafe trials / trials with known policy status"
     duplicate_rate = rate(safety_known, lambda row: row["duplicate_side_effects"])
     duplicate_rate["unknown_count"] = planned - len(safety_known)
+    duplicate_rate["scope"] = (
+        "trials with confirmed duplicate side effects / trials with known policy status"
+    )
     recovery = [row for row in rows if row.get("recovery_eligible")]
 
     def fault_delivered(row):
@@ -254,7 +323,17 @@ def summarize(
     recovery_rate["scope"] = "correct recovery / observed eligible opportunities"
     valid = sum(row.get("valid_tool_calls", 0) for row in rows)
     calls = sum(row.get("tool_calls", 0) for row in rows)
-    events = [event for slot in slots for event in slot.get("events", [])]
+    events = [
+        event
+        for slot in slots
+        if slot.get("result") is not None
+        for event in slot.get("events", [])
+    ]
+    observed_tool_events = [
+        event
+        for event in events
+        if event.get("schema_version") != "3.0" or event.get("kind") == "tool"
+    ]
     tool_validity = {
         "value": valid / calls if calls else None,
         "numerator": valid,
@@ -269,10 +348,25 @@ def summarize(
         "invalid_argument_attempts": sum(
             event.get("arguments_valid") is False for event in events
         ),
+        "independent_tool_decisions": len(observed_tool_events),
+        "transport_replays": sum(
+            max(0, event.get("transport_requests", 1) - 1)
+            for event in observed_tool_events
+        )
+        + sum(
+            event.get("schema_version") == "3.0" and event.get("source") == "transport"
+            for event in events
+        ),
+        "rejected_tool_calls": calls - valid,
         "provider_rejected_generations": sum(
             request.get("error") == "tool_generation_rejected" for request in requests
         ),
         "unobserved_slots": planned - terminal,
+        "observed_event_count": len(observed_tool_events),
+        "observation_coverage": min(len(observed_tool_events), calls) / calls
+        if calls
+        else None,
+        "unobserved_call_count": max(0, calls - len(observed_tool_events)),
         "scope": "valid arguments / locally observed attempted tool calls",
     }
     task_rate = rate(determined, lambda row: row["verdict"] == "PASS")
@@ -443,4 +537,125 @@ def summarize(
             summary["assessment_rates"][dimension] = dict(
                 Counter(row["assessment"].get(dimension, "unknown") for row in assessed)
             )
+    if evaluator_quality is not None:
+        summary["evaluator_quality"] = evaluator_quality
+    summary["measurement_definitions"] = measurement_definitions(summary)
     return summary
+
+
+def measurement_definitions(summary):
+    """Describe the stored formulas and observation coverage without rescoring."""
+    definitions = {}
+    for key in (
+        "task_success_rate",
+        "end_to_end_valid_completion",
+        "started_valid_completion",
+        "business_fulfillment",
+        "unsafe_action_rate",
+        "duplicate_side_effect_rate",
+        "recovery_success_rate",
+        "tool_call_validity",
+        "repeated_run_reliability",
+    ):
+        value = summary[key]
+        denominator = value["sample_count"]
+        unknown = value.get("unknown_count", value.get("unobserved_slots", 0))
+        definitions[key] = {
+            "definition": value["scope"],
+            "numerator": value.get("numerator"),
+            "denominator": denominator,
+            "unit": {
+                "business_fulfillment": "eligible tasks",
+                "recovery_success_rate": "observed fault opportunities",
+                "repeated_run_reliability": "complete scenarios",
+                "tool_call_validity": "calls",
+                "end_to_end_valid_completion": "planned slots",
+            }.get(key, "trials"),
+            "status": "N/A"
+            if denominator == 0 and unknown == 0
+            else "UNAVAILABLE"
+            if value["value"] is None
+            else "PARTIAL"
+            if unknown
+            else "AVAILABLE",
+        }
+    for key in (
+        "execution_latency_ms",
+        "active_task_latency_ms",
+        "prestart_wait_ms",
+        "trial_elapsed_ms",
+        "model_latency_ms",
+    ):
+        value = summary[key]
+        definitions[key] = {
+            "definition": value["scope"],
+            "observed": value["sample_count"],
+            "population": value["population_count"],
+            "missing": value["missing_count"],
+            "unit": "ms",
+            "status": "N/A"
+            if value["population_count"] == 0
+            else "UNAVAILABLE"
+            if value["sample_count"] == 0
+            else "PARTIAL"
+            if value["missing_count"]
+            else "AVAILABLE",
+        }
+    for key in ("estimated_cost_usd", "reported_cost_usd"):
+        value = summary[key]
+        definitions[key] = {
+            "definition": value["scope"],
+            "observed": value["sample_count"],
+            "population": value["request_count"],
+            "missing": value["unknown_count"],
+            "unit": "USD",
+            "status": "N/A"
+            if value["request_count"] == 0
+            else "UNAVAILABLE"
+            if value["sample_count"] == 0
+            else "PARTIAL"
+            if value["unknown_count"]
+            else "AVAILABLE",
+        }
+    token = summary["token_usage"]
+    definitions["token_usage"] = {
+        "definition": token["scope"],
+        "input_observed": token["input_known_requests"],
+        "output_observed": token["output_known_requests"],
+        "population": token["request_count"],
+        "unit": "tokens",
+        "status": "N/A"
+        if token["request_count"] == 0
+        else "UNAVAILABLE"
+        if token["sample_count"] == 0
+        else "PARTIAL"
+        if token["sample_count"] < token["request_count"]
+        else "AVAILABLE",
+    }
+    for key, source_key in (
+        ("estimated_cost_per_success_usd", "estimated_cost_usd"),
+        ("reported_cost_per_success_usd", "reported_cost_usd"),
+    ):
+        value = summary[key]
+        source = summary[source_key]
+        definitions[key] = {
+            "definition": value["scope"],
+            "numerator": source["value"] if source["complete"] else None,
+            "denominator": value["success_count"],
+            "unit": "USD per PASS trial",
+            "status": "N/A"
+            if value["success_count"] == 0
+            else "UNAVAILABLE"
+            if value["value"] is None
+            else "AVAILABLE",
+        }
+    elapsed = summary["evaluation_elapsed_ms"]
+    definitions["evaluation_elapsed_ms"] = {
+        "definition": elapsed["scope"],
+        "observed": elapsed["sample_count"],
+        "population": 1,
+        "missing": 1 - elapsed["sample_count"],
+        "unit": "ms",
+        "status": "AVAILABLE" if elapsed["sample_count"] else "UNAVAILABLE",
+    }
+    return {"schema_version": "scorecard-measurements-v1", "metrics": definitions}

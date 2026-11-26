@@ -1,7 +1,6 @@
 import asyncio
 import copy
 import time
-from collections import defaultdict
 from datetime import UTC
 
 from opentelemetry import trace
@@ -32,7 +31,8 @@ from .experiment_budget import (
     require_study_binding,
 )
 from .llm import Journal, ProviderFailure, StudyBudgetFailure, run_llm
-from .metrics import summarize
+from .metrics import load_scorecard_slots, summarize
+from .quality import summarize_validation
 from .registry import validate_snapshot
 from .simulator import AgentLimit, OrderSimulator, TrialStopped
 
@@ -561,46 +561,7 @@ def finalize(evaluation_id, category=None, message="", dsn=None):
                 category or "infrastructure",
                 message or "Workflow ended before trial completion",
             )
-        trial_rows = conn.execute(
-            "SELECT id,result,scenario,agent_outcome,started_at,completed_at FROM benchmark_trials WHERE evaluation_id=%s ORDER BY scenario_id,trial_index",
-            (evaluation_id,),
-        ).fetchall()
-        attempts = defaultdict(list)
-        for trial_id, started_at, finished_at in conn.execute(
-            "SELECT a.trial_id,a.started_at,a.finished_at FROM benchmark_attempts a JOIN benchmark_trials t ON t.id=a.trial_id WHERE t.evaluation_id=%s",
-            (evaluation_id,),
-        ):
-            attempts[str(trial_id)].append((started_at, finished_at))
-        events = defaultdict(list)
-        for trial_id, payload in conn.execute(
-            "SELECT e.trial_id,e.payload FROM benchmark_events e JOIN benchmark_trials t ON t.id=e.trial_id WHERE t.evaluation_id=%s ORDER BY e.trial_id,e.sequence",
-            (evaluation_id,),
-        ):
-            events[str(trial_id)].append(payload)
-        slots = []
-        for trial_id, result, scenario, outcome, started_at, completed_at in trial_rows:
-            activity = attempts[str(trial_id)]
-            slots.append(
-                {
-                    "result": result,
-                    "scenario": scenario,
-                    "outcome": outcome,
-                    "started": started_at is not None,
-                    "events": events[str(trial_id)],
-                    "active_task_ms": sum(
-                        (finish - start).total_seconds() * 1000
-                        for start, finish in activity
-                    )
-                    if activity and all(finish is not None for _, finish in activity)
-                    else None,
-                    "prestart_wait_ms": (started_at - row[2]).total_seconds() * 1000
-                    if started_at
-                    else None,
-                    "trial_elapsed_ms": (completed_at - row[2]).total_seconds() * 1000
-                    if completed_at
-                    else None,
-                }
-            )
+        slots = load_scorecard_slots(conn, evaluation_id, row[2])
         config = row[0]["agent"]["content"].get("model_configuration")
         now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
         metrics = summarize(
@@ -611,6 +572,7 @@ def finalize(evaluation_id, category=None, message="", dsn=None):
             planned_scenario_ids=row[0]["scenario_ids"],
             evaluation_elapsed_ms=(now - row[2]).total_seconds() * 1000,
             model_configuration=config if isinstance(config, dict) else None,
+            evaluator_quality=summarize_validation(row[0]),
         )
         conn.execute(
             "UPDATE benchmark_evaluations SET status=%s,result=%s WHERE id=%s",
