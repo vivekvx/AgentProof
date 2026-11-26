@@ -26,3 +26,36 @@ func TestRunRejectsIncompleteOIDCConfigurationBeforeDatabaseAccess(t *testing.T)
 		t.Fatalf("OIDC startup did not fail closed: %v", err)
 	}
 }
+func TestBrowserOIDCConfigurationFailsClosed(t *testing.T) {
+	for _, tc := range []struct {
+		origin, id, secret string
+		allowed            bool
+	}{
+		{"", "", "", true},
+		{"https://app.example.test", "client", "secret", true},
+		{"http://127.0.0.1:5173", "client", "secret", true},
+		{"http://app.example.test", "client", "secret", false},
+		{"https://user:pass@app.example.test", "client", "secret", false},
+		{"https://app.example.test/path", "client", "secret", false},
+		{"https://app.example.test", "", "secret", false},
+		{"https://app.example.test", "client", "", false},
+	} {
+		if (validateBrowserOIDC(tc.origin, tc.id, tc.secret) == nil) != tc.allowed {
+			t.Fatalf("browser configuration acceptance mismatch for %q", tc.origin)
+		}
+	}
+	for _, tc := range []struct {
+		issuer  string
+		allowed bool
+	}{
+		{"https://issuer.example.test/realm", true},
+		{"http://localhost:8081", true},
+		{"http://issuer.example.test", false},
+		{"https://user:pass@issuer.example.test", false},
+		{"https://issuer.example.test?token=value", false},
+	} {
+		if (validateOIDCIssuer(tc.issuer) == nil) != tc.allowed {
+			t.Fatalf("issuer configuration acceptance mismatch for %q", tc.issuer)
+		}
+	}
+}

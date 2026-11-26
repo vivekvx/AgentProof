@@ -4,6 +4,7 @@ import (
 	"context"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-jose/go-jose/v4"
+	"golang.org/x/oauth2"
 	"strings"
 )
 
@@ -12,6 +13,7 @@ import (
 type OIDCVerifier struct {
 	issuer   string
 	verifier *oidc.IDTokenVerifier
+	provider *oidc.Provider
 }
 
 func NewOIDCVerifier(ctx context.Context, issuer, clientID string) (*OIDCVerifier, error) {
@@ -19,7 +21,13 @@ func NewOIDCVerifier(ctx context.Context, issuer, clientID string) (*OIDCVerifie
 	if err != nil {
 		return nil, err
 	}
-	return &OIDCVerifier{issuer: issuer, verifier: provider.Verifier(&oidc.Config{ClientID: clientID})}, nil
+	return &OIDCVerifier{issuer: issuer, verifier: provider.Verifier(&oidc.Config{ClientID: clientID}), provider: provider}, nil
+}
+func (v *OIDCVerifier) BrowserConfig(clientID, clientSecret, redirectURL string) *oauth2.Config {
+	return &oauth2.Config{ClientID: clientID, ClientSecret: clientSecret, RedirectURL: redirectURL, Endpoint: v.provider.Endpoint(), Scopes: []string{oidc.ScopeOpenID, "agentproof:api"}}
+}
+func (v *OIDCVerifier) VerifyIDToken(ctx context.Context, raw, clientID string) (*oidc.IDToken, error) {
+	return v.provider.Verifier(&oidc.Config{ClientID: clientID}).Verify(ctx, raw)
 }
 func (v *OIDCVerifier) Verify(ctx context.Context, raw string) (Principal, error) {
 	// RFC 9068 access tokens have an explicit type. Login ID tokens are not

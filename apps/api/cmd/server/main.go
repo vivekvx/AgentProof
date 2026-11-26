@@ -15,6 +15,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
@@ -27,6 +28,23 @@ func env(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+func validateBrowserOIDC(origin, clientID, clientSecret string) error {
+	if origin == "" && clientID == "" && clientSecret == "" {
+		return nil
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.String() != origin || parsed.Host == "" || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" || clientID == "" || clientSecret == "" || (parsed.Scheme != "https" && !(parsed.Scheme == "http" && (parsed.Hostname() == "localhost" || parsed.Hostname() == "127.0.0.1"))) {
+		return errors.New("browser OIDC requires a valid web origin and client credentials")
+	}
+	return nil
+}
+func validateOIDCIssuer(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || (parsed.Scheme != "https" && !(parsed.Scheme == "http" && (parsed.Hostname() == "localhost" || parsed.Hostname() == "127.0.0.1"))) {
+		return errors.New("OIDC issuer must use HTTPS outside loopback tests")
+	}
+	return nil
 }
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -49,6 +67,14 @@ func run() error {
 		return errors.New("project credential cannot be configured as the hosted session signing key")
 	} else if apiToken != "" && apiToken == os.Getenv("AGENTPROOF_HOSTED_SESSION_SIGNING_KEY") {
 		return errors.New("hosted session signing key must differ from the local operator token")
+	}
+	if hostedMode {
+		if err := validateOIDCIssuer(os.Getenv("AGENTPROOF_OIDC_ISSUER")); err != nil {
+			return err
+		}
+		if err := validateBrowserOIDC(os.Getenv("AGENTPROOF_WEB_ORIGIN"), os.Getenv("AGENTPROOF_OIDC_WEB_CLIENT_ID"), os.Getenv("AGENTPROOF_OIDC_WEB_CLIENT_SECRET")); err != nil {
+			return err
+		}
 	}
 	options := []sdktrace.TracerProviderOption{sdktrace.WithResource(resource.NewWithAttributes("", attribute.String("service.name", "agentproof-api")))}
 	if os.Getenv("OTEL_EXPORTER_OTLP_ENDPOINT") != "" {
@@ -94,6 +120,12 @@ func run() error {
 			return verifyErr
 		}
 		api.HostedAuth = verifier
+		origin := os.Getenv("AGENTPROOF_WEB_ORIGIN")
+		webClientID := os.Getenv("AGENTPROOF_OIDC_WEB_CLIENT_ID")
+		clientSecret := os.Getenv("AGENTPROOF_OIDC_WEB_CLIENT_SECRET")
+		if origin != "" || webClientID != "" || clientSecret != "" {
+			api.BrowserAuth = &server.BrowserAuth{OIDC: verifier, ClientID: webClientID, ClientSecret: clientSecret, APIAudience: clientID, Origin: origin}
+		}
 	}
 	go api.Dispatch(ctx)
 	go api.DispatchBenchmarks(ctx)

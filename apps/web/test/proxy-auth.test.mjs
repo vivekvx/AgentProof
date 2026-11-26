@@ -46,3 +46,33 @@ test("Vite API proxy adds the local bearer token without exposing it to the brow
     else process.env.API_PROXY_TARGET = priorTarget;
   }
 });
+
+test("hosted proxy forwards browser cookies without adding the local control token", async () => {
+  const seen=[];
+  const upstream=http.createServer((request,response)=>{
+    seen.push({path:request.url,authorization:request.headers.authorization,cookie:request.headers.cookie});
+    response.writeHead(204).end();
+  });
+  upstream.listen(0,"127.0.0.1"); await once(upstream,"listening");
+  const prior={mode:process.env.AGENTPROOF_AUTH_MODE,token:process.env.AGENTPROOF_API_TOKEN,target:process.env.API_PROXY_TARGET};
+  process.env.AGENTPROOF_AUTH_MODE="oidc";
+  process.env.AGENTPROOF_API_TOKEN="local-control-token-must-not-be-forwarded";
+  process.env.API_PROXY_TARGET=`http://127.0.0.1:${upstream.address().port}`;
+  let vite;
+  try {
+    vite=await createServer({configFile:new URL("../vite.config.ts",import.meta.url).pathname,server:{host:"127.0.0.1",port:0}});
+    await vite.listen(); const base=`http://127.0.0.1:${vite.httpServer.address().port}`;
+    for(const path of ["/auth/session","/api/v2/projects"]){
+      const result=await fetch(base+path,{headers:{Cookie:"agentproof_session=synthetic"}});
+      assert.equal(result.status,204);
+    }
+    assert.deepEqual(seen.map(item=>item.path),["/auth/session","/api/v2/projects"]);
+    assert.ok(seen.every(item=>item.authorization===undefined && item.cookie==="agentproof_session=synthetic"));
+  } finally {
+    await vite?.close(); await new Promise(resolve=>upstream.close(resolve));
+    for(const [key,value] of Object.entries(prior)) {
+      const env={mode:"AGENTPROOF_AUTH_MODE",token:"AGENTPROOF_API_TOKEN",target:"API_PROXY_TARGET"}[key];
+      if(value===undefined) delete process.env[env]; else process.env[env]=value;
+    }
+  }
+});

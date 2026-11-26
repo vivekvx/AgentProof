@@ -65,7 +65,8 @@ type Server struct {
 	RequireAuth             bool
 	// HostedAuth is nil in the self-hosted preview. When set, only verified OIDC
 	// identities may use the control plane; the operator bearer is not accepted.
-	HostedAuth TokenVerifier
+	HostedAuth  TokenVerifier
+	BrowserAuth *BrowserAuth
 }
 type Run struct {
 	ID        string            `json:"id"`
@@ -104,9 +105,19 @@ func ParseAgent(w http.ResponseWriter, r *http.Request) (string, error) {
 }
 func (s *Server) Routes() http.Handler {
 	r := chi.NewRouter()
+	if s.BrowserAuth != nil {
+		r.Get("/auth/login", s.browserLogin)
+		r.Get("/auth/callback", s.browserCallback)
+		r.Get("/auth/session", s.browserSession)
+		r.Post("/auth/logout", s.browserLogout)
+	}
 	r.Group(func(api chi.Router) {
 		if s.HostedAuth != nil {
-			api.Use(oidcAuthentication(s.HostedAuth))
+			if s.BrowserAuth != nil {
+				api.Use(s.browserAuthentication)
+			} else {
+				api.Use(oidcAuthentication(s.HostedAuth))
+			}
 		} else if s.RequireAuth || s.BearerToken != "" {
 			api.Use(bearerAuthentication(s.BearerToken))
 		}
