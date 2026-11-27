@@ -5,6 +5,12 @@ from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
 from .experiment import digest, load_plan, verify_plan
+from .groq_quota import (
+    FreeQuotaExceeded,
+    FreeQuotaUnavailable,
+    check_free_quota,
+    load_free_quota,
+)
 
 STUDY_ID = "groq-gpt-oss-matched-development"
 CEILING = {
@@ -140,7 +146,7 @@ def admit_request(conn, trial_id, sequence, tokens, estimated_cost):
             return "unbound"
         study_id, slot_id = binding
         instance = conn.execute(
-            "SELECT status FROM benchmark_studies WHERE id::text=%s",
+            "SELECT status,plan_id FROM benchmark_studies WHERE id::text=%s",
             (study_id,),
         ).fetchone()
         if instance is not None and instance[0] != "running":
@@ -179,6 +185,39 @@ def admit_request(conn, trial_id, sequence, tokens, estimated_cost):
             raise BudgetExceeded("slot token ceiling reached")
         if used[2] + amount > PER_SLOT["cost_usd"]:
             raise BudgetExceeded("slot cost ceiling reached")
+        if instance is not None and instance[1] == STUDY_ID:
+            profile = conn.execute(
+                """SELECT e.profile_id FROM benchmark_trials t
+                   JOIN benchmark_study_evaluations e ON e.evaluation_id=t.evaluation_id
+                   WHERE t.id=%s AND e.study_id::text=%s""",
+                (trial_id, study_id),
+            ).fetchone()
+            models = {p["id"]: p["model"] for p in load_plan()["profiles"]}
+            if profile is None or profile[0] not in models:
+                raise ReservationConflict("study model binding is unavailable")
+            used_by_model = conn.execute(
+                """SELECT count(*),coalesce(sum(CASE
+                     WHEN r.state IN ('known','rejected') THEN r.observed_tokens
+                     ELSE r.reserved_tokens END),0)
+                   FROM benchmark_study_requests r
+                   JOIN benchmark_trials t ON t.id=r.trial_id
+                   JOIN benchmark_study_evaluations e ON e.evaluation_id=t.evaluation_id
+                   WHERE e.study_id::text=%s AND e.profile_id=%s""",
+                (study_id, profile[0]),
+            ).fetchone()
+            try:
+                quota = load_free_quota()
+                check_free_quota(
+                    models[profile[0]],
+                    used_by_model[0],
+                    int(used_by_model[1]),
+                    tokens,
+                    quota,
+                )
+            except FreeQuotaExceeded as error:
+                raise BudgetExceeded(str(error)) from None
+            except FreeQuotaUnavailable as error:
+                raise BudgetExceeded(str(error)) from None
         slot = conn.execute(
             "SELECT state FROM benchmark_study_reservations WHERE study_id=%s AND slot_id=%s",
             (study_id, slot_id),

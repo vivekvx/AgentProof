@@ -429,6 +429,22 @@ failures. Report conditional PASS, end-to-end completion, known safety failures,
 within-scenario consistency, latency, and estimated versus provider-reported
 cost with their denominators. Do not rank models from this two-scenario pilot.
 
+The real Groq study also requires `AGENTPROOF_GROQ_FREE_QUOTA_PATH` in the
+dedicated worker. It points to a private (mode 600) JSON file with
+`schema_version: "groq-free-quota-v1"`, `tier: "free"`, `exclusive_use: true`,
+`verified_at` (UTC ISO timestamp), `key_sha256` (SHA-256 of that worker's
+`GROQ_API_KEY`), and a `models` object for both pinned model IDs. Each model
+needs positive `rpm`, `rpd`, `tpm`, `tpd` and nonnegative `remaining_rpd`,
+`remaining_tpm`, `remaining_tpd`; set `itpm` and `otpm` to the separate
+input/output caps or `null` when the account has none. Obtain these values from the actual organization's
+Billing and Limits pages, not the public defaults. Evidence older than 15
+minutes, a mismatched key, paid tier, missing quota, or nonexclusive use stops
+admission before inference. The request journal treats the supplied remaining
+minute and day quota as a whole-study ceiling without replenishment; unknown
+usage retains its reservation. This intentionally favors a safe stop over
+filling all eight slots. The owner must confirm that no other workload shares
+the organization's quota during the study.
+
 Study dispatch is disabled unless the API has `AGENTPROOF_ENABLE_STUDY_DISPATCH=1`.
 An authenticated `POST /api/v2/studies` with an `Idempotency-Key` and
 `{"schema_version":"study-create-v1","plan_id":"..."}` commits the frozen plan and
