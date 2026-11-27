@@ -163,6 +163,20 @@ def cost(input_tokens, output_tokens, config):
     )
 
 
+def conservative_input_bound(messages, tools):
+    """Bound visible UTF-8 text by bytes, with room for provider framing.
+
+    Byte-level tokenization cannot use more text tokens than UTF-8 bytes.
+    The fixed allowance covers message/tool wrappers and provider framing.
+    This is an admission bound, not a measured tokenizer count.
+    """
+    return (
+        len(ModelMessagesTypeAdapter.dump_json(messages))
+        + len(json.dumps([t.parameters_json_schema for t in tools]).encode())
+        + 2048
+    )
+
+
 class Journal:
     def __init__(self, conn, trial_id):
         self.conn, self.trial_id = conn, trial_id
@@ -383,11 +397,7 @@ async def run_llm(context, configuration, tool_call, journal, model_factory=None
     try:
         while True:
             sequence = requests + 1
-            input_bound = (
-                len(ModelMessagesTypeAdapter.dump_json(messages)) * 4
-                + len(json.dumps([t.parameters_json_schema for t in tools])) * 4
-                + 2048
-            )
+            input_bound = conservative_input_bound(messages, tools)
             reserve_tokens = input_bound + config.max_output_tokens
             reserve_cost = cost(input_bound, config.max_output_tokens, config)
             if (

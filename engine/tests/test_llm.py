@@ -21,6 +21,7 @@ from agentproof.benchmark.llm import (
     Journal,
     ProviderFailure,
     build_model,
+    conservative_input_bound,
     cost,
     run_llm,
     wire_parameters,
@@ -30,7 +31,16 @@ from agentproof.benchmark.simulator import AgentLimit, OrderSimulator
 from agentproof.database import connect
 from pydantic import ValidationError
 from pydantic_ai import models
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.messages import (
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    SystemPromptPart,
+    TextPart,
+    ToolCallPart,
+    UserPromptPart,
+)
+from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RequestUsage
 
 
@@ -126,6 +136,16 @@ def public(case=0):
         permissions=sc.permissions.model_copy(deep=True),
         limits=sc.limits.model_copy(deep=True),
     )
+
+
+def test_input_reservation_uses_utf8_byte_bound_with_framing_allowance():
+    messages = [ModelRequest(parts=[SystemPromptPart("é"), UserPromptPart("hello")])]
+    tools = [
+        ToolDefinition(name="get_order", parameters_json_schema={"type": "object"})
+    ]
+    serialized = len(ModelMessagesTypeAdapter.dump_json(messages))
+    schema_bytes = len(json.dumps([tools[0].parameters_json_schema]).encode())
+    assert conservative_input_bound(messages, tools) == serialized + schema_bytes + 2048
 
 
 @pytest.mark.asyncio
