@@ -1,0 +1,53 @@
+{
+  "schema_version": "experiment-plan-v2-proposal",
+  "id": "groq-gpt-oss-matched-development",
+  "version": 2,
+  "status": "owner-review-only-not-executable",
+  "supersedes_for_review": "groq-gpt-oss-matched.v1.json",
+  "original_plan_sha256": "39ed7f3fbad790db739cfc7f8e49854bcc5e7181c2950ac9105b0089f5132445",
+  "unchanged": [
+    "dataset customer-support v5 and scenario hashes",
+    "evaluator support-evaluator-v4 and tool schema support-tools-v1",
+    "cs-001 and cs-016, two repetitions and both GPT-OSS models: eight planned slots",
+    "prompt groq-support-v2, sampling order, paired analysis and no replacement trials",
+    "six request and ten tool-call limits per trial"
+  ],
+  "proposed_limits": {
+    "max_completion_tokens_per_request": 512,
+    "max_serialized_input_bytes_per_request": 5440,
+    "max_reserved_tokens_per_request": 8000,
+    "max_tokens_per_trial": 24000,
+    "max_tokens_per_study": 192000,
+    "max_requests_per_trial": 6,
+    "max_requests_per_study": 48,
+    "max_active_seconds_per_trial": 5,
+    "max_wall_seconds_per_study": 7200,
+    "max_estimated_cost_usd_per_trial": 0.1,
+    "max_estimated_cost_usd_per_study": 0.8
+  },
+  "context_projection": {
+    "version": "groq-public-context-v2",
+    "change": "omit the duplicate tool_schema field from the user message; keep the identical provider tool definitions and all trusted journal evidence",
+    "first_request_message_bytes": 1319,
+    "first_request_tool_schema_bytes": 1764,
+    "first_request_reserved_tokens": 5643,
+    "later_history": "retain full conversation; stop before a request whose bound exceeds 8000, without silent truncation"
+  },
+  "scheduling": {
+    "policy": "exclusive-organization-rolling-window-admission",
+    "minute_window_seconds": 60,
+    "day_window_seconds": 86400,
+    "same_model_and_shared_org_limits": "require actual owner-confirmed values before activation",
+    "unknown_usage": "hold full reservation until authenticated usage is known",
+    "concurrency": "serialize admission under the existing study lock; count all in-flight reservations",
+    "cooldown": "honor provider retry-after and never reissue an uncertain request",
+    "interruption": "preserve journal reservations and resume without duplicate dispatch",
+    "account_evidence": "require Free tier, exclusive use, actual limits, remaining quota, and fresh key-bound evidence"
+  },
+  "activation_blockers": [
+    "implement versioned plan/profile/API and durable rolling-window admission",
+    "separate quota wait from scenario active time without changing scenario limits",
+    "verify context growth and real provider tool behavior in an authorized smoke",
+    "verify actual organization limits and obtain owner approval"
+  ]
+}

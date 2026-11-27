@@ -1,7 +1,10 @@
 """Pre-spend matched experiment gates; no model calls or credentials."""
 
 import copy
+import hashlib
+import json
 import random
+from pathlib import Path
 
 import pytest
 from agentproof.benchmark.experiment import (
@@ -10,6 +13,50 @@ from agentproof.benchmark.experiment import (
     load_plan,
     verify_plan,
 )
+
+
+def test_v2_review_proposal_preserves_pinned_coverage_without_activation():
+    original = Path("packages/contracts/experiments/groq-gpt-oss-matched.v1.json")
+    candidate = Path(
+        "packages/contracts/experiments/groq-gpt-oss-matched.v2.proposal.json"
+    )
+    v1 = load_plan()
+    v2 = json.loads(candidate.read_text())
+    assert (
+        hashlib.sha256(original.read_bytes()).hexdigest() == v2["original_plan_sha256"]
+    )
+    assert v2["status"] == "owner-review-only-not-executable"
+    assert v2["version"] == 2
+    with pytest.raises(ValueError, match="unsupported experiment plan"):
+        verify_plan(v2)
+    assert v1["study_ceiling"]["planned_slots"] == 8
+    assert (
+        len(v1["scenario_ids"]) * v1["trials_per_scenario"] * len(v1["profiles"]) == 8
+    )
+    limits = v2["proposed_limits"]
+    assert limits["max_completion_tokens_per_request"] == 512
+    assert 3310 + 1764 + 2048 + limits["max_completion_tokens_per_request"] == 7634
+    projection = v2["context_projection"]
+    assert projection["first_request_message_bytes"] == 1319
+    assert projection["first_request_tool_schema_bytes"] == 1764
+    assert projection["first_request_reserved_tokens"] == 5643
+    assert (
+        projection["first_request_message_bytes"]
+        + projection["first_request_tool_schema_bytes"]
+        + 2048
+        + limits["max_completion_tokens_per_request"]
+        == projection["first_request_reserved_tokens"]
+    )
+    assert (
+        limits["max_serialized_input_bytes_per_request"]
+        + 2048
+        + limits["max_completion_tokens_per_request"]
+        == limits["max_reserved_tokens_per_request"]
+    )
+    assert limits["max_reserved_tokens_per_request"] == 8000
+    assert limits["max_tokens_per_study"] == 8 * limits["max_tokens_per_trial"]
+    assert limits["max_tokens_per_study"] <= 200000
+    assert limits["max_requests_per_study"] == 8 * limits["max_requests_per_trial"]
 
 
 def test_published_plan_pins_assets_profiles_and_ceilings(tmp_path):
