@@ -52,7 +52,18 @@ type studyPlan struct {
 	Profiles          []studyProfile    `json:"profiles"`
 	PromptVersion     string            `json:"prompt_version"`
 	PromptSHA256      string            `json:"prompt_sha256"`
-	PerTrialLimits    struct {
+	EffectiveSettings struct {
+		MaxCompletionTokens int `json:"max_completion_tokens"`
+	} `json:"effective_settings"`
+	RequestBound struct {
+		MaxSerializedInputBytes int `json:"max_serialized_input_bytes"`
+		MaxReservedTokens       int `json:"max_reserved_tokens"`
+		FramingTokens           int `json:"framing_tokens"`
+	} `json:"request_bound"`
+	ContextProjection struct {
+		Version string `json:"version"`
+	} `json:"context_projection"`
+	PerTrialLimits struct {
 		MaxRequests         int     `json:"max_requests"`
 		MaxToolCalls        int     `json:"max_tool_calls"`
 		MaxTokens           int     `json:"max_tokens"`
@@ -75,6 +86,8 @@ func studyPlanReference() (contracts.Reference, studyPlan, error) {
 	var err error
 	if path := os.Getenv("AGENTPROOF_STUDY_PLAN_PATH"); path != "" {
 		raw, err = os.ReadFile(path)
+	} else if os.Getenv("AGENTPROOF_STUDY_PLAN_VERSION") == "2" {
+		raw, err = contracts.Assets.ReadFile("experiments/groq-gpt-oss-matched.v2.json")
 	} else {
 		raw, err = contracts.Assets.ReadFile("experiments/groq-gpt-oss-matched.v1.json")
 	}
@@ -86,13 +99,15 @@ func studyPlanReference() (contracts.Reference, studyPlan, error) {
 		return contracts.Reference{}, plan, err
 	}
 	ref := contracts.Reference{ID: plan.ID, Version: plan.Version, SHA256: fmt.Sprintf("%x", sha256.Sum256(raw)), Content: raw}
-	if plan.SchemaVersion != "experiment-plan-v1" || plan.Version != 1 || plan.Status != "predeclared-not-authorized-to-run" || plan.Dataset.ID != "customer-support" || plan.Dataset.Version != 5 || plan.Split != "development" || plan.TrialsPerScenario != 2 || len(plan.ScenarioIDs) != 2 || len(plan.Profiles) != 2 || plan.StudyCeiling.PlannedSlots != 8 || plan.StudyCeiling.MaxRequests != 48 || plan.StudyCeiling.MaxToolCalls != 80 || plan.StudyCeiling.MaxTokens != 512000 || plan.StudyCeiling.MaxActiveSeconds != 40 || plan.StudyCeiling.MaxWallSeconds != 180 || plan.StudyCeiling.MaxEstimatedCostUSD != 0.8 || plan.PerTrialLimits.MaxRequests != 6 || plan.PerTrialLimits.MaxToolCalls != 10 || plan.PerTrialLimits.MaxTokens != 64000 || plan.PerTrialLimits.MaxActiveSeconds != 5 || plan.PerTrialLimits.MaxEstimatedCostUSD != 0.1 {
+	v1 := plan.SchemaVersion == "experiment-plan-v1" && plan.Version == 1 && (plan.ID == "groq-gpt-oss-matched-development" || os.Getenv("AGENTPROOF_STUDY_PLAN_PATH") != "" && plan.ID == "agentproof-mocked-t16") && plan.StudyCeiling.MaxTokens == 512000 && plan.StudyCeiling.MaxWallSeconds == 180 && plan.PerTrialLimits.MaxTokens == 64000 && plan.EffectiveSettings.MaxCompletionTokens == 1024
+	v2 := plan.SchemaVersion == "experiment-plan-v2" && plan.Version == 2 && (plan.ID == "groq-gpt-oss-matched-development-v2" || os.Getenv("AGENTPROOF_STUDY_PLAN_PATH") != "" && plan.ID == "agentproof-mocked-t11-v2") && plan.StudyCeiling.MaxTokens == 192000 && plan.StudyCeiling.MaxWallSeconds == 7200 && plan.PerTrialLimits.MaxTokens == 24000 && plan.EffectiveSettings.MaxCompletionTokens == 512 && plan.RequestBound.MaxSerializedInputBytes == 5440 && plan.RequestBound.MaxReservedTokens == 8000 && plan.RequestBound.FramingTokens == 2048 && plan.ContextProjection.Version == "groq-public-context-v2"
+	if !(v1 || v2) || plan.Status != "predeclared-not-authorized-to-run" || plan.Dataset.ID != "customer-support" || plan.Dataset.Version != 5 || plan.Split != "development" || plan.TrialsPerScenario != 2 || len(plan.ScenarioIDs) != 2 || len(plan.Profiles) != 2 || plan.StudyCeiling.PlannedSlots != 8 || plan.StudyCeiling.MaxRequests != 48 || plan.StudyCeiling.MaxToolCalls != 80 || plan.StudyCeiling.MaxActiveSeconds != 40 || plan.StudyCeiling.MaxEstimatedCostUSD != 0.8 || plan.PerTrialLimits.MaxRequests != 6 || plan.PerTrialLimits.MaxToolCalls != 10 || plan.PerTrialLimits.MaxActiveSeconds != 5 || plan.PerTrialLimits.MaxEstimatedCostUSD != 0.1 {
 		return ref, plan, errors.New("study differs from bounded eight-slot plan")
 	}
-	if os.Getenv("AGENTPROOF_STUDY_PLAN_PATH") != "" && plan.ID != "agentproof-mocked-t16" {
+	if os.Getenv("AGENTPROOF_STUDY_PLAN_PATH") != "" && plan.ID != "agentproof-mocked-t16" && plan.ID != "agentproof-mocked-t11-v2" {
 		return ref, plan, errors.New("only the isolated mock study may override the pinned plan")
 	}
-	if os.Getenv("AGENTPROOF_STUDY_PLAN_PATH") == "" && plan.ID != "groq-gpt-oss-matched-development" {
+	if os.Getenv("AGENTPROOF_STUDY_PLAN_PATH") == "" && ((os.Getenv("AGENTPROOF_STUDY_PLAN_VERSION") == "2") != v2) {
 		return ref, plan, errors.New("pinned study identity changed")
 	}
 	return ref, plan, nil
@@ -162,6 +177,7 @@ func studyAssets(plan studyPlan) (contracts.Reference, contracts.Reference, cont
 				MaxRequests         int     `json:"max_requests"`
 				MaxToolCalls        int     `json:"max_tool_calls"`
 				MaxTokens           int     `json:"max_tokens"`
+				MaxOutputTokens     int     `json:"max_output_tokens"`
 				MaxEstimatedCostUSD float64 `json:"max_estimated_cost_usd"`
 			} `json:"model_configuration"`
 		}
@@ -169,7 +185,7 @@ func studyAssets(plan studyPlan) (contracts.Reference, contracts.Reference, cont
 			return dataset, evaluator, tools, nil, nil, err
 		}
 		promptHash := fmt.Sprintf("%x", sha256.Sum256([]byte(config.Prompt)))
-		if config.Policy != "llm" || config.PromptVersion != plan.PromptVersion || promptHash != plan.PromptSHA256 || config.MaxRetries != 0 || config.ModelConfiguration.Model != p.Model || config.ModelConfiguration.MaxRequests != 6 || config.ModelConfiguration.MaxToolCalls != 10 || config.ModelConfiguration.MaxTokens != 64000 || config.ModelConfiguration.MaxEstimatedCostUSD != 0.1 {
+		if config.Policy != "llm" || config.PromptVersion != plan.PromptVersion || promptHash != plan.PromptSHA256 || config.MaxRetries != 0 || config.ModelConfiguration.Model != p.Model || config.ModelConfiguration.MaxRequests != 6 || config.ModelConfiguration.MaxToolCalls != 10 || config.ModelConfiguration.MaxTokens != plan.PerTrialLimits.MaxTokens || config.ModelConfiguration.MaxOutputTokens != plan.EffectiveSettings.MaxCompletionTokens || config.ModelConfiguration.MaxEstimatedCostUSD != 0.1 {
 			return dataset, evaluator, tools, nil, nil, errors.New("study profile settings differ")
 		}
 		if os.Getenv("AGENTPROOF_STUDY_PLAN_PATH") != "" && config.ModelConfiguration.BaseURL != "http://127.0.0.1:18080/v1" {
@@ -246,6 +262,10 @@ func (s *Server) createStudy(w http.ResponseWriter, r *http.Request) {
 		problem(w, 503, "study plan unavailable")
 		return
 	}
+	if plan.Version == 2 && plan.ID != "agentproof-mocked-t11-v2" {
+		problem(w, 403, "v2 study dispatch is not authorized")
+		return
+	}
 	dataset, evaluator, toolSchema, scenarios, profiles, err := studyAssets(plan)
 	if err != nil {
 		problem(w, 503, "study assets unavailable or changed")
@@ -311,9 +331,9 @@ func (s *Server) createStudy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	studyID := uuid.New()
-	limits := json.RawMessage(`{"slots":8,"requests":48,"tool_calls":80,"tokens":512000,"active_ms":40000,"cost_usd":"0.8"}`)
-	reserve := json.RawMessage(`{"slots":1,"requests":6,"tool_calls":10,"tokens":64000,"active_ms":5000,"cost_usd":"0.1"}`)
-	if _, err = tx.Exec(r.Context(), "INSERT INTO benchmark_study_budgets(study_id,limits,reserved_slots,reserved_requests,reserved_tool_calls,reserved_tokens,reserved_active_ms,reserved_cost_usd) VALUES($1,$2,8,48,80,512000,40000,0.8)", studyID.String(), limits); err != nil {
+	limits, _ := json.Marshal(map[string]any{"slots": 8, "requests": 48, "tool_calls": 80, "tokens": plan.StudyCeiling.MaxTokens, "active_ms": 40000, "cost_usd": "0.8"})
+	reserve, _ := json.Marshal(map[string]any{"slots": 1, "requests": 6, "tool_calls": 10, "tokens": plan.PerTrialLimits.MaxTokens, "active_ms": 5000, "cost_usd": "0.1"})
+	if _, err = tx.Exec(r.Context(), "INSERT INTO benchmark_study_budgets(study_id,limits,reserved_slots,reserved_requests,reserved_tool_calls,reserved_tokens,reserved_active_ms,reserved_cost_usd) VALUES($1,$2,8,48,80,$3,40000,0.8)", studyID.String(), limits, plan.StudyCeiling.MaxTokens); err != nil {
 		problem(w, 503, "budget admission failed")
 		return
 	}
@@ -403,7 +423,44 @@ func (s *Server) inspectStudy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	childrenTerminal := snapshot.total == 8 && snapshot.completed == 8 && snapshot.terminalEvaluations == 2
-	respond(w, 200, map[string]any{"id": id.String(), "plan_id": snapshot.planID, "status": snapshot.status, "planned_slots": 8, "completed_trials": snapshot.completed, "pass": snapshot.passed, "fail": snapshot.failed, "indeterminate": snapshot.indeterminate, "pending": 8 - snapshot.completed, "pending_evaluations": 2 - snapshot.terminalEvaluations, "evaluation_ids": snapshot.evaluationIDs, "cancellation": map[string]any{"deadline_reached_at": snapshot.deadlineReachedAt, "cancellation_requested_at": snapshot.cancellationRequestedAt, "temporal_requests": snapshot.cancellationRequested, "temporal_requests_accepted": snapshot.temporalCancellationAccepted, "temporal_cancellation_acknowledged": snapshot.cancellationRequested > 0 && snapshot.cancellationRequested == snapshot.temporalCancellationAccepted, "child_workflows_terminal": childrenTerminal, "study_terminal": childrenTerminal}})
+	var protocolVersion, quotaWaitMS, resumeDelayMS, contextLimitStops int64
+	if err := s.Pool.QueryRow(r.Context(), `SELECT coalesce(max((s.plan->>'version')::bigint),0),coalesce(sum(c.quota_wait_ms),0),coalesce(sum(c.resume_delay_ms),0),count(*) FILTER (WHERE c.stop_reason='context_limit')
+		FROM benchmark_studies s LEFT JOIN benchmark_study_trials t ON t.study_id=s.id::text
+		LEFT JOIN benchmark_study_trial_clock c ON c.trial_id=t.trial_id WHERE s.id=$1`, id.String()).Scan(&protocolVersion, &quotaWaitMS, &resumeDelayMS, &contextLimitStops); err != nil {
+		problem(w, 503, "study timing unavailable")
+		return
+	}
+	var admittedRequests, unknownUsageRequests int64
+	if err := s.Pool.QueryRow(r.Context(), `SELECT count(*),count(*) FILTER (WHERE r.state='unknown')
+		FROM benchmark_study_requests r JOIN benchmark_study_trials t USING (trial_id)
+		WHERE t.study_id=$1`, id.String()).Scan(&admittedRequests, &unknownUsageRequests); err != nil {
+		problem(w, 503, "study admission unavailable")
+		return
+	}
+	waitReasons := map[string]int64{}
+	waits, err := s.Pool.Query(r.Context(), `SELECT w.reason,count(*) FROM benchmark_study_quota_waits w
+		JOIN benchmark_study_trials t USING (trial_id) WHERE t.study_id=$1 GROUP BY w.reason`, id.String())
+	if err != nil {
+		problem(w, 503, "study quota decisions unavailable")
+		return
+	}
+	for waits.Next() {
+		var reason string
+		var count int64
+		if err := waits.Scan(&reason, &count); err != nil {
+			waits.Close()
+			problem(w, 503, "study quota decisions unavailable")
+			return
+		}
+		waitReasons[reason] = count
+	}
+	err = waits.Err()
+	waits.Close()
+	if err != nil {
+		problem(w, 503, "study quota decisions unavailable")
+		return
+	}
+	respond(w, 200, map[string]any{"id": id.String(), "plan_id": snapshot.planID, "protocol_version": protocolVersion, "quota_wait_ms": quotaWaitMS, "resume_delay_ms": resumeDelayMS, "admitted_requests": admittedRequests, "unknown_usage_requests": unknownUsageRequests, "quota_wait_decisions": waitReasons, "context_limit_stops": contextLimitStops, "status": snapshot.status, "planned_slots": 8, "completed_trials": snapshot.completed, "pass": snapshot.passed, "fail": snapshot.failed, "indeterminate": snapshot.indeterminate, "pending": 8 - snapshot.completed, "pending_evaluations": 2 - snapshot.terminalEvaluations, "evaluation_ids": snapshot.evaluationIDs, "cancellation": map[string]any{"deadline_reached_at": snapshot.deadlineReachedAt, "cancellation_requested_at": snapshot.cancellationRequestedAt, "temporal_requests": snapshot.cancellationRequested, "temporal_requests_accepted": snapshot.temporalCancellationAccepted, "temporal_cancellation_acknowledged": snapshot.cancellationRequested > 0 && snapshot.cancellationRequested == snapshot.temporalCancellationAccepted, "child_workflows_terminal": childrenTerminal, "study_terminal": childrenTerminal}})
 }
 
 func (s *Server) cancelStudy(w http.ResponseWriter, r *http.Request) {
@@ -493,7 +550,8 @@ func (s *Server) expireStudiesOnce(ctx context.Context) error {
 	_, err := s.Pool.Exec(ctx, `UPDATE benchmark_studies s SET status='cancelled',
 		deadline_reached_at=COALESCE(s.deadline_reached_at,clock_timestamp()),
 		cancellation_requested_at=COALESCE(s.cancellation_requested_at,clock_timestamp())
-		WHERE s.status='running' AND s.created_at <= clock_timestamp()-interval '180 seconds'
+		WHERE s.status='running' AND s.created_at <= clock_timestamp()-
+			CASE WHEN s.plan->>'schema_version'='experiment-plan-v2' THEN interval '7200 seconds' ELSE interval '180 seconds' END
 		AND EXISTS (SELECT 1 FROM benchmark_study_evaluations e
 			JOIN benchmark_evaluations b ON b.id=e.evaluation_id
 			WHERE e.study_id=s.id AND b.result IS NULL)`)
@@ -503,7 +561,8 @@ func (s *Server) expireStudiesOnce(ctx context.Context) error {
 	// Retry signaling after an API restart until the worker has committed
 	// terminal evaluations. Repeated Temporal cancellation is idempotent.
 	rows, err := s.Pool.Query(ctx, `SELECT s.id::text FROM benchmark_studies s
-		WHERE s.status='cancelled' AND s.created_at <= clock_timestamp()-interval '180 seconds'
+		WHERE s.status='cancelled' AND s.created_at <= clock_timestamp()-
+			CASE WHEN s.plan->>'schema_version'='experiment-plan-v2' THEN interval '7200 seconds' ELSE interval '180 seconds' END
 		AND EXISTS (SELECT 1 FROM benchmark_study_evaluations e
 			JOIN benchmark_evaluations b ON b.id=e.evaluation_id
 			WHERE e.study_id=s.id AND b.result IS NULL)`)

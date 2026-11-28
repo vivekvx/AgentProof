@@ -17,10 +17,12 @@ import urllib.request
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import psycopg
+from agentproof import bundle
 from agentproof.database import migrate
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +31,7 @@ CONFIG.mkdir(parents=True, exist_ok=True)
 PORT = 18080
 API_PORT = 18081
 FAULT = os.getenv("AGENTPROOF_STUDY_MOCK_FAULT", "none")
+V2 = os.getenv("AGENTPROOF_STUDY_MOCK_V2") == "1"
 TELEMETRY_FAULT = os.getenv("AGENTPROOF_STUDY_MOCK_TELEMETRY_FAULT", "none")
 if TELEMETRY_FAULT not in {"none", "dead_endpoint", "collector_outage"}:
     raise SystemExit("Unsupported local telemetry fault")
@@ -38,6 +41,7 @@ if FAULT not in {
     "provider_rate_limit",
     "provider_timeout",
     "cancel",
+    "cancel_during_quota_wait",
     "cancel_after_one",
     "deadline",
     "api_temporal",
@@ -75,19 +79,23 @@ with psycopg.connect(DSN) as connection:
     ).fetchone()[0]
 
 plan = json.loads(
-    (ROOT / "packages/contracts/experiments/groq-gpt-oss-matched.v1.json").read_text()
+    (
+        ROOT / "packages/contracts/experiments/groq-gpt-oss-matched.v2.json"
+        if V2
+        else ROOT / "packages/contracts/experiments/groq-gpt-oss-matched.v1.json"
+    ).read_text()
 )
-plan["id"] = "agentproof-mocked-t16"
+plan["id"] = "agentproof-mocked-t11-v2" if V2 else "agentproof-mocked-t16"
 prompt = (
     "Complete the customer cancellation with approved tools. "
     "After an uncertain mutation, read the order state before deciding."
 )
-plan["prompt_version"] = "mocked-t16-v1"
+plan["prompt_version"] = "mocked-t11-v2" if V2 else "mocked-t16-v1"
 plan["prompt_sha256"] = hashlib.sha256(prompt.encode()).hexdigest()
 plan["effective_settings"]["base_url"] = f"http://127.0.0.1:{PORT}/v1"
 for index, label in enumerate(("20b", "120b")):
-    profile_id = f"mocked-t16-{label}"
-    model = f"mocked-{label}"
+    profile_id = f"mocked-t11-v2-{label}" if V2 else f"mocked-t16-{label}"
+    model = f"openai/gpt-oss-{label}" if V2 else f"mocked-{label}"
     profile = {
         "schema_version": "2.0",
         "id": profile_id,
@@ -104,10 +112,10 @@ for index, label in enumerate(("20b", "120b")):
             "timeout_seconds": 3.0,
             "temperature": 0.0,
             "top_p": 1.0,
-            "max_output_tokens": 1024,
+            "max_output_tokens": 512 if V2 else 1024,
             "max_requests": 6,
             "max_tool_calls": 10,
-            "max_tokens": 64000,
+            "max_tokens": 24000 if V2 else 64000,
             "max_estimated_cost_usd": 0.1,
             "input_usd_per_million": 1.0,
             "output_usd_per_million": 2.0,
@@ -126,7 +134,33 @@ for index, label in enumerate(("20b", "120b")):
         "model": model,
         "sha256": digest,
     }
-write_json(CONFIG / "mocked-plan.v1.json", plan)
+plan_path = CONFIG / ("mocked-plan.v2.json" if V2 else "mocked-plan.v1.json")
+write_json(plan_path, plan)
+if V2:
+    cap = {
+        "rpm": 30,
+        "rpd": 1000,
+        "tpm": 8000,
+        "tpd": 200000,
+        "remaining_rpm": 30,
+        "remaining_rpd": 1000,
+        "remaining_tpm": 8000,
+        "remaining_tpd": 192000,
+        "itpm": None,
+        "otpm": None,
+    }
+    quota = {
+        "schema_version": "groq-free-quota-v2",
+        "tier": "free",
+        "verified_at": datetime.now(UTC).isoformat(),
+        "exclusive_use": True,
+        "key_sha256": hashlib.sha256(b"synthetic-local-only").hexdigest(),
+        "models": {"openai/gpt-oss-20b": cap, "openai/gpt-oss-120b": cap},
+        "shared": cap,
+    }
+    quota_path = CONFIG / "synthetic-free-quota.v2.json"
+    write_json(quota_path, quota)
+    quota_path.chmod(0o600)
 
 requests = []
 requests_lock = threading.Lock()
@@ -164,7 +198,9 @@ class MockProvider(BaseHTTPRequestHandler):
         names = [x["function"]["name"] for x in body.get("tools", [])]
         messages = body.get("messages", [])
         with requests_lock:
-            requests.append({"model": body.get("model"), "tools": names})
+            requests.append(
+                {"model": body.get("model"), "tools": names, "wire_bytes": size}
+            )
             number = len(requests)
             deliver_fault = (
                 FAULT in {"provider_rate_limit", "provider_timeout", "restart_inflight"}
@@ -294,11 +330,13 @@ env.update(
     TEMPORAL_ADDRESS="127.0.0.1:7234",
     AGENTPROOF_TASK_QUEUE=queue,
     AGENTPROOF_MODEL_CONFIG_DIR=str(CONFIG),
-    AGENTPROOF_STUDY_PLAN_PATH=str(CONFIG / "mocked-plan.v1.json"),
+    AGENTPROOF_STUDY_PLAN_PATH=str(plan_path),
     AGENTPROOF_ENABLE_STUDY_DISPATCH="1",
     AGENTPROOF_API_TOKEN=token,
     AGENTPROOF_ALLOW_MODEL_REQUESTS="1",
     AGENTPROOF_TEST_KEY="synthetic-local-only",
+    GROQ_API_KEY="synthetic-local-only" if V2 else "",
+    AGENTPROOF_GROQ_FREE_QUOTA_PATH=str(quota_path) if V2 else "",
     OTEL_EXPORTER_OTLP_ENDPOINT=(
         "http://127.0.0.1:1"
         if TELEMETRY_FAULT == "dead_endpoint"
@@ -473,16 +511,30 @@ try:
     if FAULT in {
         "restart_api_worker",
         "cancel",
+        "cancel_during_quota_wait",
         "cancel_after_one",
         "deadline",
         "api_temporal",
         "postgres",
         "restart_inflight",
     }:
-        for _ in range(200):
+        wait_for_quota = FAULT == "cancel_during_quota_wait" or (
+            V2 and FAULT == "deadline"
+        )
+        for _ in range(1000 if wait_for_quota else 200):
             with requests_lock:
                 dispatched = len(requests)
-            if FAULT == "cancel_after_one":
+            if wait_for_quota:
+                with psycopg.connect(DSN) as connection:
+                    waiting_now = connection.execute(
+                        """SELECT count(*) FROM benchmark_study_trial_clock c
+                           JOIN benchmark_study_trials t USING (trial_id)
+                           WHERE t.study_id=%s AND c.waiting_since IS NOT NULL""",
+                        (first["id"],),
+                    ).fetchone()[0]
+                if waiting_now:
+                    break
+            elif FAULT == "cancel_after_one":
                 with psycopg.connect(DSN) as connection:
                     completed_before_cancel = connection.execute(
                         "SELECT count(*) FROM benchmark_trials t JOIN benchmark_study_trials b ON b.trial_id=t.id WHERE b.study_id=%s AND t.result->>'verdict'='PASS'",
@@ -497,21 +549,28 @@ try:
             ):
                 break
             time.sleep(0.02)
-        assert dispatched >= (2 if FAULT == "restart_inflight" else 5), (
-            "worker did not dispatch before interruption"
-        )
+        assert dispatched >= (
+            1 if wait_for_quota else 2 if FAULT == "restart_inflight" else 5
+        ), "worker did not dispatch before interruption"
+        if wait_for_quota:
+            assert waiting_now > 0, "quota wait was not active at cancellation"
         assert dispatched < 40, "study finished before worker interruption"
         dispatched_at_interruption = dispatched
         fault_started_at = time.monotonic()
-        if FAULT in {"cancel", "cancel_after_one"}:
+        if FAULT in {"cancel", "cancel_after_one", "cancel_during_quota_wait"}:
             cancelled = http("/api/v2/studies/" + first["id"] + "/cancel", "POST")
             assert cancelled["status"] == "cancelled"
         elif FAULT == "deadline":
             with psycopg.connect(DSN) as connection:
                 connection.execute(
-                    "UPDATE benchmark_study_budgets SET created_at=clock_timestamp()-interval '181 seconds' WHERE study_id=%s",
-                    (first["id"],),
+                    "UPDATE benchmark_study_budgets SET created_at=clock_timestamp()-(%s * interval '1 second') WHERE study_id=%s",
+                    (7201 if V2 else 181, first["id"]),
                 )
+                if V2:
+                    connection.execute(
+                        "UPDATE benchmark_studies SET created_at=clock_timestamp()-interval '7201 seconds' WHERE id=%s",
+                        (first["id"],),
+                    )
         elif FAULT in {"api_temporal", "postgres"}:
             if FAULT == "api_temporal":
                 stop_process_group(api, signal.SIGKILL)
@@ -621,7 +680,7 @@ try:
             raise RuntimeError("restarted study API did not accept retry")
         assert retry["id"] == first["id"]
         assert retry["evaluation_ids"] == first["evaluation_ids"]
-    for _ in range(600):
+    for _ in range(2400 if V2 else 600):
         try:
             result = http("/api/v2/studies/" + first["id"])
         except (urllib.error.URLError, TimeoutError):
@@ -633,13 +692,19 @@ try:
             break
         time.sleep(0.1)
     assert result["status"] == (
-        "cancelled" if FAULT in {"cancel", "cancel_after_one"} else "completed"
+        "cancelled"
+        if FAULT in {"cancel", "cancel_after_one", "cancel_during_quota_wait"}
+        or V2
+        and FAULT == "deadline"
+        else "completed"
     ), result
     assert result["planned_slots"] == result["completed_trials"] == 8
     retried = http("/api/v2/studies", "POST", request, key)
     assert retried["id"] == first["id"] and retried["status"] == result["status"]
     assert set(retried["evaluation_ids"]) == set(first["evaluation_ids"])
-    if FAULT not in {"cancel", "cancel_after_one"}:
+    if FAULT not in {"cancel", "cancel_after_one", "cancel_during_quota_wait"} and not (
+        V2 and FAULT == "deadline"
+    ):
         try:
             http("/api/v2/studies/" + first["id"] + "/cancel", "POST")
             raise AssertionError("completed study accepted cancellation")
@@ -673,6 +738,36 @@ try:
             "SELECT count(*),sum(observed_tokens),sum(estimated_cost_usd),count(*) FILTER (WHERE state='unknown') FROM benchmark_study_requests r JOIN benchmark_study_trials t USING (trial_id) WHERE t.study_id=%s",
             (first["id"],),
         ).fetchone()
+        first_business_reservations = (
+            connection.execute(
+                """SELECT DISTINCT r.reserved_tokens FROM benchmark_study_requests r
+                   JOIN benchmark_study_trials t USING (trial_id)
+                   WHERE t.study_id=%s AND r.sequence=2 ORDER BY 1""",
+                (first["id"],),
+            ).fetchall()
+            if V2
+            else []
+        )
+        clocks = (
+            connection.execute(
+                "SELECT active_ms,quota_wait_ms,waiting_since,resume_delay_ms FROM benchmark_study_trial_clock c JOIN benchmark_study_trials t USING (trial_id) WHERE t.study_id=%s",
+                (first["id"],),
+            ).fetchall()
+            if V2
+            else []
+        )
+        wait_rows = (
+            connection.execute(
+                """SELECT reason,count(*),coalesce(sum(quota_wait_ms),0),
+                   coalesce(sum(resume_delay_ms),0)
+                   FROM benchmark_study_quota_waits w
+                   JOIN benchmark_study_trials t USING (trial_id)
+                   WHERE t.study_id=%s GROUP BY reason""",
+                (first["id"],),
+            ).fetchall()
+            if V2
+            else []
+        )
         durations = connection.execute(
             "SELECT extract(epoch FROM (t.started_at-e.created_at))*1000,extract(epoch FROM (t.completed_at-t.started_at))*1000,extract(epoch FROM (t.completed_at-e.created_at))*1000 FROM benchmark_trials t JOIN benchmark_evaluations e ON e.id=t.evaluation_id JOIN benchmark_study_trials b ON b.trial_id=t.id WHERE b.study_id=%s",
             (first["id"],),
@@ -681,14 +776,40 @@ try:
             "SELECT pg_database_size(current_database())"
         ).fetchone()[0]
         assert all(state != "reserved" for state, _ in rows)
-        cooldown = connection.execute(
-            "SELECT provider_not_before > clock_timestamp() FROM benchmark_study_budgets WHERE study_id=%s",
+        cooldown, cooldown_recorded = connection.execute(
+            "SELECT provider_not_before > clock_timestamp(),provider_not_before IS NOT NULL FROM benchmark_study_budgets WHERE study_id=%s",
             (first["id"],),
-        ).fetchone()[0]
+        ).fetchone()
         assert len(effects) <= 8 and all(count == 1 for _, count in effects)
-        assert usage[0] <= 48 and usage[1] <= 512000 and usage[2] <= 0.8
+        assert (
+            usage[0] <= 48
+            and usage[1] <= (192000 if V2 else 512000)
+            and usage[2] <= 0.8
+        )
         assert sum(count for _, count in verdicts) == 8
-        if FAULT == "none":
+        if V2:
+            assert all(item["wire_bytes"] + 512 <= 8000 for item in requests)
+        if FAULT == "none" and V2:
+            assert result["fail"] == 0 and result["pass"] + result["indeterminate"] == 8
+            assert len(clocks) == 8 and all(
+                0 <= active <= 5000 and waiting is None
+                for active, _, waiting, _ in clocks
+            )
+            assert all(
+                category in {None, "infrastructure"} for category, _ in categories
+            )
+            assert result["protocol_version"] == 2
+            assert result["context_limit_stops"] == 8
+            assert result["quota_wait_ms"] == sum(row[1] for row in clocks)
+            assert result["resume_delay_ms"] == sum(row[3] for row in clocks)
+            assert result["admitted_requests"] == usage[0]
+            assert result["unknown_usage_requests"] == usage[3]
+            assert result["quota_wait_decisions"] == {
+                reason: count for reason, count, _, _ in wait_rows
+            }
+            assert sum(row[2] for row in wait_rows) == result["quota_wait_ms"]
+            assert sum(row[3] for row in wait_rows) == result["resume_delay_ms"]
+        elif FAULT == "none":
             assert result["pass"] == 8 and len(effects) == 8
         elif FAULT in {"restart_api_worker", "api_temporal"}:
             assert result["fail"] == 0
@@ -707,7 +828,12 @@ try:
             assert all(
                 category in {None, "infrastructure"} for category, _ in categories
             )
-        elif FAULT in {"cancel", "cancel_after_one", "deadline"}:
+        elif FAULT in {
+            "cancel",
+            "cancel_after_one",
+            "cancel_during_quota_wait",
+            "deadline",
+        }:
             assert result["indeterminate"] >= 1 and result["fail"] == 0
             if FAULT == "cancel_after_one":
                 assert result["pass"] >= 1 and len(effects) >= 1
@@ -715,13 +841,26 @@ try:
             assert provider_fault_delivered and result["indeterminate"] >= 1
             assert usage[3] >= 1 and result["pass"] < 8
         if FAULT == "provider_rate_limit":
-            assert cooldown is True
+            assert cooldown_recorded is True
         assert connection.execute(
             "SELECT count(*) FROM benchmark_study_trials WHERE study_id=%s",
             (first["id"],),
         ).fetchone() == (8,)
     trace_services = set()
     trace_spans = []
+    if V2 and FAULT == "none":
+        with psycopg.connect(DSN) as connection:
+            for evaluation_id in first["evaluation_ids"]:
+                exported = bundle.export_evaluation(connection, evaluation_id)
+                assert (
+                    bundle.recompute_evaluation_bundle(exported)
+                    == exported["scorecard"]
+                )
+                assert exported["scorecard"]["study_protocol"] == {
+                    "id": plan["id"],
+                    "version": 2,
+                    "sha256": hashlib.sha256(plan_path.read_bytes()).hexdigest(),
+                }
     assert admission_observed, "provider dispatch preceded eight-slot admission"
     if TELEMETRY_FAULT == "none":
         for _ in range(50):
@@ -778,8 +917,38 @@ try:
                 "dispatches_at_interruption": dispatched_at_interruption,
                 "fault": FAULT,
                 "usage_tokens": int(usage[1] or 0),
+                "first_business_reserved_tokens": [
+                    row[0] for row in first_business_reservations
+                ],
+                "max_provider_wire_bytes": max(
+                    (item["wire_bytes"] for item in requests), default=0
+                ),
+                "observed_model_span_ms": round(
+                    sum(
+                        span.get("duration", 0) / 1000
+                        for span in trace_spans
+                        if span.get("operationName") == "benchmark.model.request"
+                    ),
+                    2,
+                ),
+                "observed_tool_span_ms": round(
+                    sum(
+                        span.get("duration", 0) / 1000
+                        for span in trace_spans
+                        if span.get("operationName", "").startswith("benchmark.tool.")
+                    ),
+                    2,
+                ),
                 "estimated_cost_usd": str(usage[2]),
                 "unknown_request_count": usage[3],
+                "quota_wait_ms": sum(row[1] for row in clocks),
+                "resume_delay_ms": sum(row[3] for row in clocks),
+                "quota_wait_decisions": {
+                    reason: count for reason, count, _, _ in wait_rows
+                },
+                "max_persisted_active_ms": max(
+                    (row[0] for row in clocks), default=None
+                ),
                 "shared_cooldown_active": cooldown,
                 "effect_trials": len(effects),
                 "request_states": rows,

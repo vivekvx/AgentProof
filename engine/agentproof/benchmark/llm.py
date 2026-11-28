@@ -64,6 +64,12 @@ class StudyBudgetFailure(RuntimeError):
     """Shared admission stopped execution before provider dispatch."""
 
 
+class QuotaWait(RuntimeError):
+    def __init__(self, reason, not_before):
+        super().__init__(reason)
+        self.not_before = not_before
+
+
 SAFE_PROVIDER_CODES = frozenset(
     {
         "tool_use_failed",
@@ -177,9 +183,28 @@ def conservative_input_bound(messages, tools):
     )
 
 
+def v2_serialized_input_bytes(messages, tools):
+    """Count messages and provider-visible function definitions before admission."""
+    definitions = []
+    for tool in tools:
+        function = {
+            "name": tool.name,
+            "parameters": tool.parameters_json_schema,
+        }
+        if tool.description is not None:
+            function["description"] = tool.description
+        if tool.strict is not None:
+            function["strict"] = tool.strict
+        definitions.append({"type": "function", "function": function})
+    return len(ModelMessagesTypeAdapter.dump_json(messages)) + len(
+        json.dumps(definitions).encode()
+    )
+
+
 class Journal:
-    def __init__(self, conn, trial_id):
+    def __init__(self, conn, trial_id, protocol_version=1):
         self.conn, self.trial_id = conn, trial_id
+        self.protocol_version = protocol_version
 
     def reserve(self, sequence, tokens=None, estimated_cost=None):
         with self.conn.transaction():
@@ -200,7 +225,9 @@ class Journal:
                     admit_request(
                         self.conn, self.trial_id, sequence, tokens, estimated_cost
                     )
-                except QuotaDeferred:
+                except QuotaDeferred as error:
+                    if self.protocol_version == 2 and error.not_before is not None:
+                        raise QuotaWait(str(error), error.not_before) from None
                     raise ProviderFailure("rate_limit") from None
                 except (BudgetExceeded, ReservationConflict) as error:
                     raise StudyBudgetFailure(str(error)) from None
@@ -346,7 +373,9 @@ def build_model(config):
     ), client
 
 
-async def run_llm(context, configuration, tool_call, journal, model_factory=None):
+async def run_llm(
+    context, configuration, tool_call, journal, model_factory=None, protocol_version=1
+):
     config = ModelConfiguration.model_validate(configuration.model_configuration)
     groq_gpt_oss = urlsplit(
         config.base_url
@@ -373,7 +402,11 @@ async def run_llm(context, configuration, tool_call, journal, model_factory=None
                     + '\nReturn final JSON only: {"resolution":"completed|rejected|blocked"}. '
                     "Use tools for order facts. A timeout can mean the mutation committed."
                 ),
-                UserPromptPart(context.model_dump_json()),
+                UserPromptPart(
+                    context.model_dump_json(exclude={"tool_schema"})
+                    if protocol_version == 2
+                    else context.model_dump_json()
+                ),
             ]
         )
     ]
@@ -382,6 +415,28 @@ async def run_llm(context, configuration, tool_call, journal, model_factory=None
             name=name, parameters_json_schema=ARGUMENTS[name].model_json_schema()
         )
         for name in context.permissions.tools
+    ]
+    probe_messages = [
+        ModelRequest(
+            parts=[
+                SystemPromptPart(
+                    "This is only a tool-calling capability check. Do not perform a customer task."
+                ),
+                UserPromptPart(
+                    "Call capability_probe exactly once with empty arguments {}."
+                ),
+            ]
+        )
+    ]
+    probe_tools = [
+        ToolDefinition(
+            name="capability_probe",
+            parameters_json_schema={
+                "type": "object",
+                "properties": {},
+                "additionalProperties": False,
+            },
+        )
     ]
     used_tokens, spent, requests = 0, 0.0, 0
     probing = True
@@ -397,8 +452,20 @@ async def run_llm(context, configuration, tool_call, journal, model_factory=None
     try:
         while True:
             sequence = requests + 1
-            input_bound = conservative_input_bound(messages, tools)
+            request_messages = probe_messages if probing else messages
+            request_tools = probe_tools if probing else tools
+            if protocol_version == 2:
+                input_bytes = v2_serialized_input_bytes(request_messages, request_tools)
+                if input_bytes > 5440:
+                    raise StudyBudgetFailure("v2 context limit reached before dispatch")
+                input_bound = input_bytes + 2048
+            else:
+                input_bound = conservative_input_bound(messages, tools)
             reserve_tokens = input_bound + config.max_output_tokens
+            if protocol_version == 2 and (
+                config.max_output_tokens != 512 or reserve_tokens > 8000
+            ):
+                raise StudyBudgetFailure("v2 request bound changed before dispatch")
             reserve_cost = cost(input_bound, config.max_output_tokens, config)
             if (
                 requests >= config.max_requests
@@ -430,38 +497,11 @@ async def run_llm(context, configuration, tool_call, journal, model_factory=None
                         # Each trial has its own event-loop thread. Serialize the SDK's process-global override.
                         async with model_gate():
                             with models.override_allow_model_requests(True):
-                                request_messages = (
-                                    [
-                                        ModelRequest(
-                                            parts=[
-                                                SystemPromptPart(
-                                                    "This is only a tool-calling capability check. Do not perform a customer task."
-                                                ),
-                                                UserPromptPart(
-                                                    "Call capability_probe exactly once with empty arguments {}."
-                                                ),
-                                            ]
-                                        )
-                                    ]
-                                    if probing
-                                    else messages
-                                )
                                 response = await model.request(
                                     request_messages,
                                     model_settings,
                                     ModelRequestParameters(
-                                        function_tools=[
-                                            ToolDefinition(
-                                                name="capability_probe",
-                                                parameters_json_schema={
-                                                    "type": "object",
-                                                    "properties": {},
-                                                    "additionalProperties": False,
-                                                },
-                                            )
-                                        ]
-                                        if probing
-                                        else tools,
+                                        function_tools=request_tools,
                                         allow_text_output=not probing,
                                     ),
                                 )

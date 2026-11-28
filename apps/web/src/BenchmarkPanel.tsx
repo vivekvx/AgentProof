@@ -139,6 +139,7 @@ type Metrics = {
     success_count: number;
   };
   notes: string[];
+  study_protocol?: {id: string; version: number; sha256: string};
   evaluator_quality?: EvaluatorQuality;
   measurement_definitions?: {schema_version: string; metrics: Record<string, {definition: string; numerator?: number | null; denominator?: number; observed?: number; population?: number; missing?: number; unit: string; status: string}>};
 };
@@ -628,6 +629,9 @@ export function BenchmarkPanel({ hosted, projectId, csrfToken, projectKey }: {ho
               </p>
               {metrics && (
                 <>
+                  {metrics.study_protocol && (
+                    <p className="hint" data-testid="study-protocol">Matched study protocol v{metrics.study_protocol.version} · {metrics.study_protocol.id} · plan SHA-256 {metrics.study_protocol.sha256}</p>
+                  )}
                   {metrics.cohort && (
                     <p className="hint" data-testid="cohort-counts">
                       Planned {metrics.cohort.planned_slots} · Started {metrics.cohort.started_trials} ·

@@ -1,18 +1,22 @@
 """Atomic durable reservations for the predeclared Groq study."""
 
 import json
+import math
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
-from .experiment import digest, load_plan, verify_plan
+from .experiment import PLAN_V2_PATH, digest, load_plan, verify_plan
 from .groq_quota import (
     FreeQuotaExceeded,
     FreeQuotaUnavailable,
     check_free_quota,
     load_free_quota,
+    load_free_quota_v2,
+    rolling_admission,
 )
 
 STUDY_ID = "groq-gpt-oss-matched-development"
+STUDY_ID_V2 = "groq-gpt-oss-matched-development-v2"
 CEILING = {
     "slots": 8,
     "requests": 48,
@@ -48,7 +52,138 @@ class ReservationConflict(ValueError):
 
 
 class QuotaDeferred(BudgetExceeded):
-    pass
+    def __init__(self, reason, not_before=None):
+        super().__init__(reason)
+        self.not_before = not_before
+
+
+def _settle_v2_wait(conn, trial_id, row, now):
+    if row[3] is None:
+        return 0, 0
+    quota_end = min(now, row[4])
+    quota_segment = max(0, math.ceil((quota_end - row[3]).total_seconds() * 1000))
+    resume_segment = max(
+        0, math.ceil((now - max(row[3], row[4])).total_seconds() * 1000)
+    )
+    updated = conn.execute(
+        """UPDATE benchmark_study_quota_waits SET resumed_at=%s,
+           quota_wait_ms=%s,resume_delay_ms=%s
+           WHERE trial_id=%s AND wait_index=%s AND resumed_at IS NULL""",
+        (now, quota_segment, resume_segment, trial_id, row[6]),
+    )
+    if updated.rowcount != 1:
+        raise ReservationConflict("v2 quota wait evidence is inconsistent")
+    return quota_segment, resume_segment
+
+
+def begin_v2_active_segment(conn, trial_id):
+    """Resume a v2 trial without charging prior quota wait as active time."""
+    with conn.transaction():
+        conn.execute(
+            "INSERT INTO benchmark_study_trial_clock(trial_id) VALUES(%s) ON CONFLICT DO NOTHING",
+            (trial_id,),
+        )
+        row = conn.execute(
+            """SELECT active_ms,active_started_at,quota_wait_ms,waiting_since,not_before,resume_delay_ms,wait_count
+               FROM benchmark_study_trial_clock WHERE trial_id=%s FOR UPDATE""",
+            (trial_id,),
+        ).fetchone()
+        now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+        active = row[0] + (
+            min(5000, math.ceil((now - row[1]).total_seconds() * 1000))
+            if row[1] is not None
+            else 0
+        )
+        quota_segment, resume_segment = _settle_v2_wait(conn, trial_id, row, now)
+        waited = row[2] + quota_segment
+        delayed = row[5] + resume_segment
+        active = min(5000, int(active))
+        conn.execute(
+            """UPDATE benchmark_study_trial_clock SET active_ms=%s,active_started_at=%s,
+               quota_wait_ms=%s,resume_delay_ms=%s,waiting_since=NULL,not_before=NULL,wait_reason=NULL
+               WHERE trial_id=%s""",
+            (active, now if active < 5000 else None, waited, delayed, trial_id),
+        )
+        if active >= 5000:
+            conn.execute(
+                "UPDATE benchmark_study_trial_clock SET stop_reason='active_limit' WHERE trial_id=%s",
+                (trial_id,),
+            )
+    if active >= 5000:
+        raise BudgetExceeded("v2 active trial budget exhausted")
+    return 5000 - active
+
+
+def close_v2_quota_wait(conn, trial_id):
+    """Finalize an open timer when cancellation or failure ends its trial."""
+    row = conn.execute(
+        """SELECT active_ms,active_started_at,quota_wait_ms,waiting_since,not_before,resume_delay_ms,wait_count
+           FROM benchmark_study_trial_clock WHERE trial_id=%s FOR UPDATE""",
+        (trial_id,),
+    ).fetchone()
+    if row is None or row[3] is None:
+        return
+    now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+    quota_segment, resume_segment = _settle_v2_wait(conn, trial_id, row, now)
+    conn.execute(
+        """UPDATE benchmark_study_trial_clock SET
+           quota_wait_ms=quota_wait_ms+%s,resume_delay_ms=resume_delay_ms+%s,
+           waiting_since=NULL,not_before=NULL,wait_reason=NULL WHERE trial_id=%s""",
+        (quota_segment, resume_segment, trial_id),
+    )
+
+
+def pause_v2_for_quota(conn, trial_id, not_before, reason):
+    """Persist quota wait and charge the finished active segment once."""
+    with conn.transaction():
+        row = conn.execute(
+            "SELECT active_ms,active_started_at,wait_count FROM benchmark_study_trial_clock WHERE trial_id=%s FOR UPDATE",
+            (trial_id,),
+        ).fetchone()
+        if row is None or row[1] is None:
+            raise ReservationConflict("v2 active segment is unavailable")
+        now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+        elapsed = max(0, int((now - row[1]).total_seconds() * 1000 + 0.999))
+        active = min(5000, row[0] + elapsed)
+        conn.execute(
+            """INSERT INTO benchmark_study_quota_waits
+               (trial_id,wait_index,reason,started_at,eligible_at)
+               VALUES(%s,%s,%s,%s,%s)""",
+            (trial_id, row[2] + 1, reason, now, not_before),
+        )
+        conn.execute(
+            """UPDATE benchmark_study_trial_clock SET active_ms=%s,active_started_at=NULL,
+               waiting_since=%s,not_before=%s,wait_reason=%s,wait_count=%s
+               WHERE trial_id=%s""",
+            (active, now, not_before, reason, row[2] + 1, trial_id),
+        )
+    return {"quota_wait_until": not_before.isoformat(), "quota_wait_reason": reason}
+
+
+def finish_v2_active_segment(conn, trial_id):
+    with conn.transaction():
+        row = conn.execute(
+            "SELECT active_ms,active_started_at FROM benchmark_study_trial_clock WHERE trial_id=%s FOR UPDATE",
+            (trial_id,),
+        ).fetchone()
+        if row is None or row[1] is None:
+            return
+        now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
+        elapsed = max(0, math.ceil((now - row[1]).total_seconds() * 1000))
+        conn.execute(
+            "UPDATE benchmark_study_trial_clock SET active_ms=%s,active_started_at=NULL WHERE trial_id=%s",
+            (min(5000, row[0] + elapsed), trial_id),
+        )
+
+
+def record_v2_stop(conn, trial_id, reason):
+    if reason not in {"context_limit", "request_limit", "active_limit"}:
+        raise ValueError("invalid v2 stop reason")
+    with conn.transaction():
+        conn.execute(
+            "UPDATE benchmark_study_trial_clock SET stop_reason=%s WHERE trial_id=%s",
+            (reason, trial_id),
+        )
 
 
 def record_rate_limit(conn, trial_id, retry_after):
@@ -59,14 +194,16 @@ def record_rate_limit(conn, trial_id, retry_after):
         seconds = Decimal(0)
     if not seconds.is_finite() or seconds < 0:
         seconds = Decimal(0)
-    seconds = min(seconds, Decimal(180))
     with conn.transaction():
         binding = conn.execute(
-            "SELECT study_id FROM benchmark_study_trials WHERE trial_id=%s",
+            """SELECT b.study_id,s.plan_id FROM benchmark_study_trials b
+               LEFT JOIN benchmark_studies s ON s.id::text=b.study_id
+               WHERE b.trial_id=%s""",
             (trial_id,),
         ).fetchone()
         if binding is None:
             return "unbound"
+        seconds = min(seconds, Decimal(7200 if binding[1] == STUDY_ID_V2 else 180))
         conn.execute(
             """UPDATE benchmark_study_budgets
                SET provider_not_before=greatest(coalesce(provider_not_before,clock_timestamp()),
@@ -86,8 +223,12 @@ def bind_trial(conn, trial_id, slot_id, study_id=STUDY_ID):
         ).fetchone()
         if row is None or row[0] is not None:
             raise ReservationConflict("study trial is missing or terminal")
-        if study_id == STUDY_ID:
-            plan = load_plan()
+        instance = conn.execute(
+            "SELECT plan_id FROM benchmark_studies WHERE id::text=%s", (study_id,)
+        ).fetchone()
+        plan_id = instance[0] if instance else None
+        if plan_id in (STUDY_ID, STUDY_ID_V2):
+            plan = load_plan(PLAN_V2_PATH) if plan_id == STUDY_ID_V2 else load_plan()
             verify_plan(plan)
             scenario_id, repeat, scenario, manifest = row[1:]
             profile = next(
@@ -146,11 +287,18 @@ def admit_request(conn, trial_id, sequence, tokens, estimated_cost):
             return "unbound"
         study_id, slot_id = binding
         instance = conn.execute(
-            "SELECT status,plan_id FROM benchmark_studies WHERE id::text=%s",
+            "SELECT status,plan_id,plan FROM benchmark_studies WHERE id::text=%s",
             (study_id,),
         ).fetchone()
         if instance is not None and instance[0] != "running":
             raise BudgetExceeded("study is cancelled")
+        v2 = (
+            instance is not None
+            and instance[2].get("schema_version") == "experiment-plan-v2"
+        )
+        slot_tokens = 24000 if v2 else PER_SLOT["tokens"]
+        if tokens > slot_tokens or (v2 and tokens > 8000):
+            raise BudgetExceeded("request token bound exceeds v2 limits")
         budget = conn.execute(
             "SELECT created_at,provider_not_before FROM benchmark_study_budgets WHERE study_id=%s FOR UPDATE",
             (study_id,),
@@ -166,9 +314,10 @@ def admit_request(conn, trial_id, sequence, tokens, estimated_cost):
                 raise ReservationConflict("request reservation parameters differ")
             return "existing"
         now = conn.execute("SELECT clock_timestamp()").fetchone()[0]
-        if now >= budget[0] + timedelta(seconds=180):
+        deadline = budget[0] + timedelta(seconds=7200 if v2 else 180)
+        if now >= deadline:
             raise BudgetExceeded("study deadline exceeded")
-        if budget[1] is not None and now < budget[1]:
+        if budget[1] is not None and now < budget[1] and not v2:
             raise QuotaDeferred("provider quota cooldown is active")
         used = conn.execute(
             """SELECT count(*),
@@ -181,11 +330,51 @@ def admit_request(conn, trial_id, sequence, tokens, estimated_cost):
         ).fetchone()
         if used[0] >= PER_SLOT["requests"]:
             raise BudgetExceeded("slot request ceiling reached")
-        if used[1] + tokens > PER_SLOT["tokens"]:
+        if used[1] + tokens > slot_tokens:
             raise BudgetExceeded("slot token ceiling reached")
         if used[2] + amount > PER_SLOT["cost_usd"]:
             raise BudgetExceeded("slot cost ceiling reached")
-        if instance is not None and instance[1] == STUDY_ID:
+        if v2:
+            plan = (
+                load_plan(PLAN_V2_PATH) if instance[1] == STUDY_ID_V2 else instance[2]
+            )
+            profile = conn.execute(
+                """SELECT e.profile_id FROM benchmark_trials t
+                   JOIN benchmark_study_evaluations e ON e.evaluation_id=t.evaluation_id
+                   WHERE t.id=%s AND e.study_id::text=%s""",
+                (trial_id, study_id),
+            ).fetchone()
+            models = {p["id"]: p["model"] for p in plan["profiles"]}
+            if profile is None or profile[0] not in models:
+                raise ReservationConflict("study model binding is unavailable")
+            rows = conn.execute(
+                """SELECT e.profile_id,r.created_at,r.state,r.reserved_tokens,r.observed_tokens
+                   FROM benchmark_study_requests r
+                   JOIN benchmark_trials t ON t.id=r.trial_id
+                   JOIN benchmark_study_evaluations e ON e.evaluation_id=t.evaluation_id
+                   WHERE e.study_id::text=%s""",
+                (study_id,),
+            ).fetchall()
+            events = [
+                {
+                    "model": models[row[0]],
+                    "created_at": row[1],
+                    "state": row[2],
+                    "reserved_tokens": int(row[3]),
+                    "observed_tokens": int(row[4]) if row[4] is not None else None,
+                }
+                for row in rows
+            ]
+            try:
+                quota = load_free_quota_v2(now)
+                ready = rolling_admission(
+                    models[profile[0]], tokens, events, quota, now, deadline, budget[1]
+                )
+            except (FreeQuotaExceeded, FreeQuotaUnavailable) as error:
+                raise BudgetExceeded(str(error)) from None
+            if ready > now:
+                raise QuotaDeferred("Free-tier rolling quota wait", ready)
+        elif instance is not None and instance[1] == STUDY_ID:
             profile = conn.execute(
                 """SELECT e.profile_id FROM benchmark_trials t
                    JOIN benchmark_study_evaluations e ON e.evaluation_id=t.evaluation_id
@@ -342,7 +531,15 @@ def close_pending_requests(conn, trial_id):
 
 def initialize(conn, study_id=STUDY_ID):
     """Create the one bounded study row. Existing limits are immutable."""
-    limits = {k: str(v) if isinstance(v, Decimal) else v for k, v in CEILING.items()}
+    instance = conn.execute(
+        "SELECT plan_id FROM benchmark_studies WHERE id::text=%s", (study_id,)
+    ).fetchone()
+    ceiling = (
+        {**CEILING, "tokens": 192000}
+        if instance and instance[0] == STUDY_ID_V2
+        else CEILING
+    )
+    limits = {k: str(v) if isinstance(v, Decimal) else v for k, v in ceiling.items()}
     with conn.transaction():
         row = conn.execute(
             """INSERT INTO benchmark_study_budgets(study_id,limits)
@@ -362,7 +559,6 @@ def initialize(conn, study_id=STUDY_ID):
 
 def reserve_slot(conn, slot_id, study_id=STUDY_ID):
     """Reserve a full slot atomically; retries with the same ID are idempotent."""
-    reserve = {k: str(v) if isinstance(v, Decimal) else v for k, v in PER_SLOT.items()}
     with conn.transaction():
         row = conn.execute(
             "SELECT limits FROM benchmark_study_budgets WHERE study_id=%s FOR UPDATE",
@@ -370,6 +566,13 @@ def reserve_slot(conn, slot_id, study_id=STUDY_ID):
         ).fetchone()
         if row is None:
             raise ReservationConflict("study budget is not initialized")
+        ceiling = row[0]
+        per_slot = (
+            {**PER_SLOT, "tokens": 24000} if ceiling["tokens"] == 192000 else PER_SLOT
+        )
+        reserve = {
+            k: str(v) if isinstance(v, Decimal) else v for k, v in per_slot.items()
+        }
         prior = conn.execute(
             "SELECT reserved FROM benchmark_study_reservations WHERE study_id=%s AND slot_id=%s",
             (study_id, slot_id),
@@ -386,7 +589,7 @@ def reserve_slot(conn, slot_id, study_id=STUDY_ID):
         values = dict(zip(keys, current, strict=True))
         for key, amount in reserve.items():
             if Decimal(str(values[key])) + Decimal(str(amount)) > Decimal(
-                str(CEILING[key])
+                str(ceiling[key])
             ):
                 raise BudgetExceeded(f"study {key} ceiling reached")
         conn.execute(
@@ -396,9 +599,9 @@ def reserve_slot(conn, slot_id, study_id=STUDY_ID):
         conn.execute(
             """UPDATE benchmark_study_budgets SET reserved_slots=reserved_slots+1,
                reserved_requests=reserved_requests+6,reserved_tool_calls=reserved_tool_calls+10,
-               reserved_tokens=reserved_tokens+64000,reserved_active_ms=reserved_active_ms+5000,
+               reserved_tokens=reserved_tokens+%s,reserved_active_ms=reserved_active_ms+5000,
                reserved_cost_usd=reserved_cost_usd+0.1 WHERE study_id=%s""",
-            (study_id,),
+            (per_slot["tokens"], study_id),
         )
     return "created"
 

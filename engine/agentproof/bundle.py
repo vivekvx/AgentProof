@@ -30,7 +30,7 @@ from .benchmark.interaction_contracts import (
     InteractionScenario,
     InteractionScenarioV2,
 )
-from .benchmark.metrics import load_scorecard_slots, summarize
+from .benchmark.metrics import attach_study_protocol, load_scorecard_slots, summarize
 from .benchmark.quality import summarize_validation
 from .database import connect
 from .provenance import SECRET, canonical, value_hash, verify_binding
@@ -97,15 +97,18 @@ def export_trial(conn, trial_id):
 
 def _scorecard(manifest, slots, evaluation_elapsed_ms):
     config = manifest["agent"]["content"].get("model_configuration")
-    return summarize(
-        [slot["result"] for slot in slots if slot["result"] is not None],
-        slots=slots,
-        planned_count=len(manifest["scenario_ids"]) * manifest["trials"],
-        expected_repeats=manifest["trials"],
-        planned_scenario_ids=manifest["scenario_ids"],
-        evaluation_elapsed_ms=evaluation_elapsed_ms,
-        model_configuration=config if isinstance(config, dict) else None,
-        evaluator_quality=summarize_validation(manifest),
+    return attach_study_protocol(
+        summarize(
+            [slot["result"] for slot in slots if slot["result"] is not None],
+            slots=slots,
+            planned_count=len(manifest["scenario_ids"]) * manifest["trials"],
+            expected_repeats=manifest["trials"],
+            planned_scenario_ids=manifest["scenario_ids"],
+            evaluation_elapsed_ms=evaluation_elapsed_ms,
+            model_configuration=config if isinstance(config, dict) else None,
+            evaluator_quality=summarize_validation(manifest),
+        ),
+        manifest,
     )
 
 

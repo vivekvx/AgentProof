@@ -9,8 +9,15 @@ import pytest
 from agentproof import bundle, provenance
 from agentproof.benchmark.contracts import Scenario
 from agentproof.benchmark.execution import execute_trial, fail_trial, finalize
+from agentproof.benchmark.metrics import attach_study_protocol
 from agentproof.benchmark.simulator import OrderSimulator
 from agentproof.database import connect
+
+
+def test_v2_protocol_is_explicit_without_changing_v1_scorecards():
+    plan = {"id": "plan-v2", "version": 2, "sha256": "a" * 64}
+    assert attach_study_protocol({}, {"study_plan": plan}) == {"study_protocol": plan}
+    assert attach_study_protocol({}, {"study_plan": {**plan, "version": 1}}) == {}
 
 
 @pytest.fixture

@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/vivekvx/AgentProof/db"
+	"github.com/vivekvx/AgentProof/packages/contracts"
 )
 
 func TestBenchmarkContractsAndInput(t *testing.T) {
@@ -161,6 +162,18 @@ func TestMatchedExperimentBudgetGate(t *testing.T) {
 	if err != nil || result["experiment_eligible"] != true {
 		t.Fatalf("matched profiles rejected: %v %v", result, err)
 	}
+	older, newer := m, m
+	older.Agent.Content = profile("openai/gpt-oss-20b", 6)
+	older.StudyPlan = &contracts.Reference{ID: "groq-study", Version: 1, SHA256: strings.Repeat("a", 64)}
+	newer.Agent.Content = profile("openai/gpt-oss-120b", 6)
+	newer.StudyPlan = &contracts.Reference{ID: "groq-study-v2", Version: 2, SHA256: strings.Repeat("b", 64)}
+	left.Manifest, _ = json.Marshal(older)
+	right.Manifest, _ = json.Marshal(newer)
+	result, err = compareViews(left, right)
+	if err != nil || result["experiment_eligible"] != false || !strings.Contains(fmt.Sprint(result["experiment_mismatch_reasons"]), "study protocol") {
+		t.Fatalf("different study protocols accepted as matched: %v %v", result, err)
+	}
+	left.Manifest, right.Manifest = lraw, rraw
 	right.Trials = trials[:1]
 	result, err = compareViews(left, right)
 	if err != nil || result["experiment_eligible"] != false || result["counts"].(map[string]int)["missing"] != 1 {

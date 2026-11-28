@@ -250,6 +250,18 @@ def load_scorecard_slots(conn, evaluation_id, created_at):
     return slots
 
 
+def attach_study_protocol(scorecard, manifest):
+    """Bind v2 scorecards to their execution protocol without changing metrics."""
+    plan = manifest.get("study_plan")
+    if plan is not None and plan.get("version") == 2:
+        scorecard["study_protocol"] = {
+            "id": plan["id"],
+            "version": plan["version"],
+            "sha256": plan["sha256"],
+        }
+    return scorecard
+
+
 def summarize(
     results,
     *,

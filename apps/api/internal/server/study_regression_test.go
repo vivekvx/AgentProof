@@ -22,6 +22,35 @@ import (
 const studyCreateBody = `{"schema_version":"study-create-v1","plan_id":"agentproof-mocked-t16"}`
 const ordinaryEvaluationBody = `{"dataset_id":"customer-support","dataset_version":5,"agent_id":"support-safe","agent_version":1,"split":"development","trials":1,"scenario_ids":["cs-001"]}`
 
+func TestV2StudyPlanIsVersionedButDispatchStaysClosed(t *testing.T) {
+	t.Setenv("AGENTPROOF_STUDY_PLAN_PATH", "")
+	t.Setenv("AGENTPROOF_STUDY_PLAN_VERSION", "2")
+	t.Setenv("AGENTPROOF_ENABLE_STUDY_DISPATCH", "1")
+	_, plan, err := studyPlanReference()
+	if err != nil || plan.Version != 2 || plan.StudyCeiling.MaxTokens != 192000 || plan.RequestBound.MaxReservedTokens != 8000 {
+		t.Fatalf("v2 plan reference: %v %+v", err, plan)
+	}
+	request := httptest.NewRequest("POST", "/api/v2/studies", strings.NewReader(`{"schema_version":"study-create-v1","plan_id":"groq-gpt-oss-matched-development-v2"}`))
+	request.Header.Set("Idempotency-Key", "synthetic-v2-rejected")
+	response := httptest.NewRecorder()
+	(&Server{}).createStudy(response, request)
+	if response.Code != 403 {
+		t.Fatalf("v2 dispatch gate: %d", response.Code)
+	}
+}
+
+func TestV2ProfilesCannotUseOrdinaryEvaluationRoute(t *testing.T) {
+	for _, id := range []string{"groq-gpt-oss-20b-free", "groq-gpt-oss-120b-free"} {
+		body := fmt.Sprintf(`{"dataset_id":"customer-support","dataset_version":5,"agent_id":%q,"agent_version":1,"split":"development","trials":1,"scenario_ids":["cs-001"]}`, id)
+		request := httptest.NewRequest("POST", "/api/v2/evaluations", strings.NewReader(body))
+		response := httptest.NewRecorder()
+		(&Server{}).createBenchmark(response, request)
+		if response.Code != 400 {
+			t.Fatalf("ordinary route admitted %s: %d", id, response.Code)
+		}
+	}
+}
+
 // Each case owns a fresh database, including all of its synthetic study rows.
 func auditStudyDatabase(t *testing.T) *pgxpool.Pool {
 	t.Helper()

@@ -402,6 +402,10 @@ func (s *Server) createBenchmark(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid benchmark configuration")
 		return
 	}
+	if input.AgentID == "groq-gpt-oss-20b-free" || input.AgentID == "groq-gpt-oss-120b-free" {
+		problem(w, 400, "v2 profiles require a matched study")
+		return
+	}
 	dataset, value, err := builtinDataset(input.DatasetVersion)
 	if err != nil {
 		problem(w, 500, "invalid installed dataset")
@@ -916,6 +920,11 @@ type pairedOutcome struct {
 
 func experimentMismatch(a, b benchmarkManifest) []string {
 	reasons := []string{}
+	if a.StudyPlan != nil || b.StudyPlan != nil {
+		if a.StudyPlan == nil || b.StudyPlan == nil || a.StudyPlan.ID != b.StudyPlan.ID || a.StudyPlan.Version != b.StudyPlan.Version || a.StudyPlan.SHA256 != b.StudyPlan.SHA256 {
+			reasons = append(reasons, "study protocol version or digest differs")
+		}
+	}
 	if a.Trials != b.Trials || a.Split != b.Split {
 		reasons = append(reasons, "trial count or split differs")
 	}

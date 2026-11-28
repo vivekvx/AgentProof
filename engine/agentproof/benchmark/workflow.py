@@ -1,5 +1,5 @@
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
@@ -197,14 +197,30 @@ class BenchmarkWorkflow:
                         )
                         self.external_sessions.pop(trial_id, None)
                         continue
-                    await workflow.execute_activity(
-                        "benchmark_trial",
-                        trial_id,
-                        start_to_close_timeout=timedelta(seconds=45),
-                        schedule_to_close_timeout=timedelta(minutes=3),
-                        heartbeat_timeout=timedelta(seconds=5),
-                        retry_policy=RetryPolicy(maximum_attempts=3),
-                    )
+                    while True:
+                        result = await workflow.execute_activity(
+                            "benchmark_trial",
+                            trial_id,
+                            start_to_close_timeout=timedelta(seconds=45),
+                            schedule_to_close_timeout=timedelta(minutes=3),
+                            heartbeat_timeout=timedelta(seconds=5),
+                            retry_policy=RetryPolicy(maximum_attempts=3),
+                        )
+                        wait_until = (
+                            result.get("quota_wait_until")
+                            if isinstance(result, dict)
+                            else None
+                        )
+                        if wait_until is None:
+                            break
+                        target = datetime.fromisoformat(wait_until)
+                        if target.tzinfo is None:
+                            raise ApplicationError(
+                                "invalid_quota_wait_time", non_retryable=True
+                            )
+                        await workflow.sleep(
+                            max(0, (target - workflow.now()).total_seconds())
+                        )
                 except ActivityError as error:
                     if is_cancelled_exception(error):
                         raise asyncio.CancelledError() from error

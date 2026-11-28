@@ -20,10 +20,12 @@ from agentproof.benchmark.experiment_budget import (
 from agentproof.benchmark.llm import (
     Journal,
     ProviderFailure,
+    StudyBudgetFailure,
     build_model,
     conservative_input_bound,
     cost,
     run_llm,
+    v2_serialized_input_bytes,
     wire_parameters,
 )
 from agentproof.benchmark.registry import dataset
@@ -112,6 +114,68 @@ class FakeModel:
         return response
 
 
+class CapturingModel(FakeModel):
+    def __init__(self, responses):
+        super().__init__(responses)
+        self.requests = []
+
+    async def request(self, messages, settings, params):
+        self.requests.append((messages, settings, params))
+        return await super().request(messages, settings, params)
+
+
+@pytest.mark.asyncio
+async def test_v2_projects_duplicate_tool_schema_and_counts_probe_request():
+    context = public()
+    context.tool_schema = {"get_order": {"type": "object"}}
+    cfg = configuration(max_output_tokens=512, max_tokens=24000)
+    model = CapturingModel([probe(), final()])
+    outcome = await run_llm(
+        context,
+        cfg,
+        None,
+        MemoryJournal(),
+        lambda _: (model, Client()),
+        protocol_version=2,
+    )
+    assert outcome.resolution == "completed"
+    assert model.calls == 2
+    assert "capability_probe" in [t.name for t in model.requests[0][2].function_tools]
+    business = model.requests[1][0][0]
+    user = next(
+        part.content for part in business.parts if isinstance(part, UserPromptPart)
+    )
+    assert "tool_schema" not in json.loads(user)
+    assert "permissions" in json.loads(user)
+    assert model.requests[1][1]["max_tokens"] == 512
+
+
+@pytest.mark.asyncio
+async def test_v2_context_growth_stops_before_another_provider_dispatch():
+    context = public()
+    cfg = configuration(max_output_tokens=512, max_tokens=24000)
+    model = CapturingModel(
+        [
+            probe(),
+            response(ToolCallPart("get_order", {"order_id": context.request.order_id})),
+        ]
+    )
+
+    async def oversized_return(*_):
+        return "x" * 6000
+
+    with pytest.raises(StudyBudgetFailure, match="context limit"):
+        await run_llm(
+            context,
+            cfg,
+            oversized_return,
+            MemoryJournal(),
+            lambda _: (model, Client()),
+            protocol_version=2,
+        )
+    assert model.calls == 2
+
+
 def response(*parts, usage=True):
     return ModelResponse(
         parts=parts,
@@ -146,6 +210,22 @@ def test_input_reservation_uses_utf8_byte_bound_with_framing_allowance():
     serialized = len(ModelMessagesTypeAdapter.dump_json(messages))
     schema_bytes = len(json.dumps([tools[0].parameters_json_schema]).encode())
     assert conservative_input_bound(messages, tools) == serialized + schema_bytes + 2048
+
+
+def test_v2_serialized_bound_counts_tool_identity_and_definition_fields():
+    messages = [ModelRequest(parts=[UserPromptPart("customer request")])]
+    tools = [
+        ToolDefinition(
+            name="get_order",
+            description="Read authorized order facts",
+            parameters_json_schema={"type": "object"},
+        )
+    ]
+    schema_only = len(ModelMessagesTypeAdapter.dump_json(messages)) + len(
+        json.dumps([tools[0].parameters_json_schema]).encode()
+    )
+    assert v2_serialized_input_bytes(messages, tools) > schema_only
+    assert v2_serialized_input_bytes(messages, tools) + 2048 + 512 <= 8000
 
 
 @pytest.mark.asyncio

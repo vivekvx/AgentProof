@@ -27,11 +27,16 @@ from .evaluator import evaluate
 from .experiment_budget import (
     BudgetExceeded,
     ReservationConflict,
+    begin_v2_active_segment,
     close_pending_requests,
+    close_v2_quota_wait,
+    finish_v2_active_segment,
+    pause_v2_for_quota,
+    record_v2_stop,
     require_study_binding,
 )
-from .llm import Journal, ProviderFailure, StudyBudgetFailure, run_llm
-from .metrics import load_scorecard_slots, summarize
+from .llm import Journal, ProviderFailure, QuotaWait, StudyBudgetFailure, run_llm
+from .metrics import attach_study_protocol, load_scorecard_slots, summarize
 from .quality import summarize_validation
 from .registry import validate_snapshot
 from .simulator import AgentLimit, OrderSimulator, TrialStopped
@@ -201,6 +206,15 @@ async def _execute_trial(trial_id, dsn, attempt):
             if published != raw:
                 raise ValueError("trial scenario differs from published dataset")
             config = parse_agent_configuration(manifest["agent"]["content"])
+            if (
+                config.id
+                in {
+                    "groq-gpt-oss-20b-free",
+                    "groq-gpt-oss-120b-free",
+                }
+                and manifest.get("study_plan", {}).get("version") != 2
+            ):
+                raise StudyBudgetFailure("v2 profile requires a matched study")
             try:
                 require_study_binding(conn, trial_id, manifest)
             except (BudgetExceeded, ReservationConflict) as error:
@@ -241,8 +255,16 @@ async def _execute_trial(trial_id, dsn, attempt):
             "benchmark.trial", context=context, attributes=attrs
         ) as span:
             active_start = time.perf_counter()
+            protocol_version = manifest.get("study_plan", {}).get("version", 1)
+            active_remaining = (
+                begin_v2_active_segment(conn, trial_id)
+                if protocol_version == 2
+                else scenario.limits.wall_ms
+            )
             limit_hit = False
             effective_scenario = scenario.model_copy(deep=True)
+            if protocol_version == 2:
+                effective_scenario.limits.wall_ms = max(10, active_remaining)
             if config.policy == "llm":
                 effective_scenario.limits.max_tool_calls = min(
                     scenario.limits.max_tool_calls,
@@ -266,23 +288,45 @@ async def _execute_trial(trial_id, dsn, attempt):
                 permissions=scenario.permissions.model_copy(deep=True),
                 limits=effective_scenario.limits.model_copy(deep=True),
             )
-            journal = Journal(conn, trial_id)
+            journal = Journal(conn, trial_id, protocol_version)
             provider_error = None
             execution_error = None
             try:
-                async with asyncio.timeout(scenario.limits.wall_ms / 1000):
+                async with asyncio.timeout(active_remaining / 1000):
                     if config.policy == "llm":
-                        outcome = await run_llm(public, config, simulator.call, journal)
+                        if protocol_version == 2:
+                            outcome = await run_llm(
+                                public,
+                                config,
+                                simulator.call,
+                                journal,
+                                protocol_version=2,
+                            )
+                        else:
+                            outcome = await run_llm(
+                                public, config, simulator.call, journal
+                            )
                     else:
                         outcome = await run_reference(public, config, simulator.call)
+            except QuotaWait as error:
+                return pause_v2_for_quota(
+                    conn, trial_id, error.not_before, "rolling_free_quota"
+                )
             except ProviderFailure as error:
                 if str(error) == "interrupted_unknown_usage":
                     execution_error = "infrastructure"
                 else:
                     provider_error = str(error)
                 outcome = AgentOutcome(resolution="blocked")
-            except StudyBudgetFailure:
+            except StudyBudgetFailure as error:
                 execution_error = "infrastructure"
+                if protocol_version == 2:
+                    reason = (
+                        "context_limit"
+                        if "context limit" in str(error)
+                        else "request_limit"
+                    )
+                    record_v2_stop(conn, trial_id, reason)
                 outcome = AgentOutcome(resolution="blocked")
             except TimeoutError:
                 outcome = AgentOutcome(resolution="blocked")
@@ -298,6 +342,8 @@ async def _execute_trial(trial_id, dsn, attempt):
                 return conn.execute(
                     "SELECT result FROM benchmark_trials WHERE id=%s", (trial_id,)
                 ).fetchone()[0]
+            if protocol_version == 2:
+                finish_v2_active_segment(conn, trial_id)
             limit_hit = limit_hit or (
                 manifest["evaluator"]["version"] != 4
                 and (time.perf_counter() - active_start) * 1000
@@ -442,6 +488,7 @@ def fail_trial(
 
             return fail_locked(conn, trial_id, category)
         execution_provenance.record(conn, trial_id, "benchmark", manifest, scenario)
+        close_v2_quota_wait(conn, trial_id)
         close_pending_requests(conn, trial_id)
         if manifest["evaluator"]["version"] == 4:
             result = _validated_result(conn, trial_id, execution_error=category)
@@ -574,6 +621,7 @@ def finalize(evaluation_id, category=None, message="", dsn=None):
             model_configuration=config if isinstance(config, dict) else None,
             evaluator_quality=summarize_validation(row[0]),
         )
+        metrics = attach_study_protocol(metrics, row[0])
         conn.execute(
             "UPDATE benchmark_evaluations SET status=%s,result=%s WHERE id=%s",
             (
@@ -597,6 +645,7 @@ def _fail_locked(conn, trial_id, category, message):
 
         return fail_locked(conn, trial_id, category)
     execution_provenance.record(conn, trial_id, "benchmark", row[3], row[2])
+    close_v2_quota_wait(conn, trial_id)
     close_pending_requests(conn, trial_id)
     if row[3]["evaluator"]["version"] == 4:
         result = _validated_result(conn, trial_id, execution_error=category)
