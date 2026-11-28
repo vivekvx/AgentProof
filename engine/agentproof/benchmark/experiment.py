@@ -8,6 +8,7 @@ from pathlib import Path
 from ..artifacts import ROOT
 
 PLAN_PATH = ROOT / "packages/contracts/experiments/groq-gpt-oss-matched.v1.json"
+PLAN_V2_PATH = ROOT / "packages/contracts/experiments/groq-gpt-oss-matched.v2.json"
 
 
 def digest(raw):
@@ -24,10 +25,13 @@ def load_plan(path=PLAN_PATH):
 
 def verify_plan(plan, profile_dir=None, root=ROOT):
     """Fail before spending if references, settings, or ceilings disagree."""
+    v2 = plan.get("schema_version") == "experiment-plan-v2"
     if (
-        plan.get("schema_version") != "experiment-plan-v1"
-        or plan.get("version") != 1
-        or plan.get("id") != "groq-gpt-oss-matched-development"
+        (plan.get("schema_version"), plan.get("version"), plan.get("id"))
+        not in {
+            ("experiment-plan-v1", 1, "groq-gpt-oss-matched-development"),
+            ("experiment-plan-v2", 2, "groq-gpt-oss-matched-development-v2"),
+        }
         or plan.get("dataset", {}).get("id") != "customer-support"
         or plan.get("dataset", {}).get("version") != 5
         or plan.get("evaluator", {}).get("version") != "support-evaluator-v4"
@@ -73,12 +77,12 @@ def verify_plan(plan, profile_dir=None, root=ROOT):
     limits = plan["per_trial_limits"]
     ceiling = plan["study_ceiling"]
     if (
-        limits["max_requests"] > 6
-        or limits["max_tool_calls"] > 10
-        or limits["max_tokens"] > 64000
-        or limits["max_active_seconds"] > 5
-        or limits["max_estimated_cost_usd"] > 0.1
-        or ceiling["max_wall_seconds"] > 180
+        limits["max_requests"] != 6
+        or limits["max_tool_calls"] != 10
+        or limits["max_tokens"] != (24000 if v2 else 64000)
+        or limits["max_active_seconds"] != 5
+        or limits["max_estimated_cost_usd"] != 0.1
+        or ceiling["max_wall_seconds"] != (7200 if v2 else 180)
     ):
         raise ValueError("predeclared study budget exceeded")
     if any(
@@ -129,6 +133,35 @@ def verify_plan(plan, profile_dir=None, root=ROOT):
         or settings["parallel_tool_calls"] is not False
     ):
         raise ValueError("unsupported effective settings")
+    if v2 and (
+        settings["max_completion_tokens"] != 512
+        or plan["dataset"] != load_plan()["dataset"]
+        or plan["evaluator"] != load_plan()["evaluator"]
+        or plan["tool_schema"] != load_plan()["tool_schema"]
+        or plan["scenario_ids"] != load_plan()["scenario_ids"]
+        or plan["scenario_sha256"] != load_plan()["scenario_sha256"]
+        or plan["analysis"] != load_plan()["analysis"]
+        or plan["sampling_order"] != load_plan()["sampling_order"]
+        or plan["prompt_sha256"] != load_plan()["prompt_sha256"]
+        or plan["prompt_version"] != load_plan()["prompt_version"]
+        or plan.get("request_bound")
+        != {
+            "max_serialized_input_bytes": 5440,
+            "max_reserved_tokens": 8000,
+            "framing_tokens": 2048,
+        }
+        or plan.get("context_projection", {}).get("version") != "groq-public-context-v2"
+        or plan["context_projection"].get("proposal_first_business_message_bytes")
+        != 1319
+        or plan["context_projection"].get("proposal_tool_schema_bytes") != 1764
+        or plan["context_projection"].get("proposal_first_business_reserved_tokens")
+        != 5643
+        or plan["context_projection"].get("runtime_measurement")
+        != "serialize complete messages and tool definitions before every request; add 2048 framing tokens and 512 completion tokens"
+    ):
+        raise ValueError("v2 request bound or context projection changed")
+    if not v2 and settings["max_completion_tokens"] != 1024:
+        raise ValueError("v1 completion bound changed")
     if profile_dir is not None:
         for profile in plan["profiles"]:
             path = Path(profile_dir) / f"{profile['id']}.v{profile['version']}.json"

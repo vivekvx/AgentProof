@@ -61,9 +61,17 @@ def validate_snapshot(manifest):
         plan = manifest["study_plan"]
         content = plan["content"]
         if (
+            content.get("schema_version") == "experiment-plan-v2"
+            and content.get("id") != "agentproof-mocked-t11-v2"
+        ):
+            from .experiment import verify_plan
+
+            verify_plan(content)
+        if (
             plan["id"] != content.get("id")
             or plan["version"] != content.get("version")
-            or content.get("schema_version") != "experiment-plan-v1"
+            or content.get("schema_version")
+            not in {"experiment-plan-v1", "experiment-plan-v2"}
             or manifest["dataset"]["sha256"] != content.get("dataset", {}).get("sha256")
             or manifest["evaluator"]["sha256"]
             != content.get("evaluator", {}).get("sha256")

@@ -8,11 +8,31 @@ from pathlib import Path
 
 import pytest
 from agentproof.benchmark.experiment import (
+    PLAN_V2_PATH,
     analyze,
     cluster_interval,
     load_plan,
     verify_plan,
 )
+
+
+def test_v2_plan_pins_eight_slots_and_rejects_changed_bounds():
+    plan = load_plan(PLAN_V2_PATH)
+    assert verify_plan(plan) == {"planned_slots": 8, "profile_bytes_checked": False}
+    assert plan["scenario_ids"] == load_plan()["scenario_ids"]
+    assert [p["model"] for p in plan["profiles"]] == [
+        p["model"] for p in load_plan()["profiles"]
+    ]
+    for section, field, value in (
+        ("effective_settings", "max_completion_tokens", 1024),
+        ("per_trial_limits", "max_tokens", 64000),
+        ("study_ceiling", "max_wall_seconds", 180),
+        ("request_bound", "max_reserved_tokens", 8001),
+    ):
+        changed = copy.deepcopy(plan)
+        changed[section][field] = value
+        with pytest.raises(ValueError):
+            verify_plan(changed)
 
 
 def test_v2_review_proposal_preserves_pinned_coverage_without_activation():
