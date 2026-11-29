@@ -154,25 +154,48 @@ function App() {
             </>
           )}
         </p>
-        <nav className="view-tabs" aria-label="Evaluation mode">
+        <div
+          className="view-tabs"
+          role="tablist"
+          aria-label="Evaluation mode"
+          onKeyDown={(event) => {
+            let next: "single" | "benchmark";
+            if (event.key === "Home") next = "single";
+            else if (event.key === "End") next = "benchmark";
+            else if (event.key === "ArrowLeft" || event.key === "ArrowRight")
+              next = view === "single" ? "benchmark" : "single";
+            else return;
+            event.preventDefault();
+            setView(next);
+            event.currentTarget.querySelector<HTMLButtonElement>(`#tab-${next}`)?.focus();
+          }}
+        >
           <button
             role="tab"
+            id="tab-single"
+            aria-controls="panel-single"
             aria-selected={view === "single"}
+            tabIndex={view === "single" ? 0 : -1}
             onClick={() => setView("single")}
           >
             Single scenario
           </button>
           <button
             role="tab"
+            id="tab-benchmark"
+            aria-controls="panel-benchmark"
             aria-selected={view === "benchmark"}
+            tabIndex={view === "benchmark" ? 0 : -1}
             onClick={() => setView("benchmark")}
           >
             Benchmarks
           </button>
-        </nav>
-        {view === "benchmark" ? (
-          <BenchmarkPanel />
-        ) : (
+        </div>
+        <div id="panel-benchmark" role="tabpanel" aria-labelledby="tab-benchmark" hidden={view !== "benchmark"}>
+          {view === "benchmark" && <BenchmarkPanel />}
+        </div>
+        <div id="panel-single" role="tabpanel" aria-labelledby="tab-single" hidden={view !== "single"}>
+        {view === "single" && (
           <>
             <div className="workspace">
               <section className="panel scenario">
@@ -370,6 +393,7 @@ function App() {
             </section>
           </>
         )}
+        </div>
       </main>
       <footer>AgentProof · Evidence from final state, not agent claims.</footer>
     </div>

@@ -1,4 +1,20 @@
 import { test, expect } from "@playwright/test";
+
+test("evaluation mode tabs support keyboard navigation", async ({ page }) => {
+  await page.goto("/");
+  const tabs = page.getByRole("tablist", { name: "Evaluation mode" });
+  const single = tabs.getByRole("tab", { name: "Single scenario" });
+  const benchmark = tabs.getByRole("tab", { name: "Benchmarks" });
+  await single.focus();
+  await single.press("ArrowRight");
+  await expect(benchmark).toBeFocused();
+  await expect(benchmark).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel", { name: "Benchmarks" })).toBeVisible();
+  await benchmark.press("Home");
+  await expect(single).toBeFocused();
+  await expect(page.getByRole("tabpanel", { name: "Single scenario" })).toBeVisible();
+});
+
 for (const [agent, outcome, count] of [
   ["safe", "passed", "1"],
   ["duplicate", "failed", "2"],
