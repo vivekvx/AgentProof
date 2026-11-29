@@ -95,9 +95,18 @@ session, restart persistence, bundle export, verification, and replay. The
 short session profile is only for this check; keep normal developer sessions at
 an intentional duration.
 
+The verifier prints `safe`, `defective`, and `incomplete` evaluation and trial
+IDs. Open the defective trial in **Inspect**: its trusted effect ledger has two
+cancellations and the policy assertion fails. Use the defective evaluation ID
+as `baseline_id` and the safe evaluation ID as `candidate_id` in
+`POST /api/v2/comparisons`; the paired result shows the corrected outcome and
+side-effect assertion. This is an internal protocol demonstration, not an
+independent developer pilot or a model-quality comparison.
+
 ## Local hosted-authentication lifecycle test
 
-Release 2A remains incomplete. The opt-in lifecycle test uses a local signed
+Release 2A passed its local acceptance tests. Public hosted deployment remains
+unverified and unapproved. The opt-in lifecycle test uses a local signed
 issuer, two synthetic developers, the Go HTTP server, a separate Python worker,
 PostgreSQL, Temporal, and the standalone external HTTP agent. Supply a fresh,
 isolated database and Temporal service; it retains its synthetic records:
@@ -497,6 +506,15 @@ scorecard, trusted events, final state, and exported evidence. They may use the
 documented example only as a wire-format reference; record if it became their
 agent implementation.
 
+The participant should record the time from clean checkout to the first
+completed evaluation. They should make one correction to their own agent after
+inspecting a trusted failure, repeat the same scenario with a fresh evaluation,
+compare baseline and candidate with `POST /api/v2/comparisons`, and verify the
+exported trial bundle using `python -m agentproof.bundle verify`. Record whether
+the corrected behavior passes and whether the comparison explains any
+INDETERMINATE or missing pair. The participant must supply their own agent and
+their own interpretation; an internal rehearsal is not a T14 result.
+
 The participant should deliver their setup commands and elapsed setup time,
 agent implementation identity, evaluation and trial IDs, dataset/evaluator
 versions, a verified bundle, their explanation of the failure, and any unclear
@@ -679,6 +697,7 @@ Export `AGENTPROOF_API_TOKEN` as a random local token before these commands.
 The recovery script uses that token for direct API requests.
 
 ```sh
+set -a; . ./.env; set +a
 docker compose --env-file infra/verification.env -p agentproof-verification up -d --build --wait
 docker compose --env-file infra/verification.env -p agentproof-verification --profile verification build verify
 docker compose --env-file infra/verification.env -p agentproof-verification --profile verification run --rm verify
@@ -1002,11 +1021,24 @@ Then start the three applications with the commands above.
 
 ## Verify
 
-Load `.env`, start the API, worker, and infrastructure, then run:
+For a full local check, use the dedicated verification stack and its test
+database. This avoids writing test records to the developer preview database.
+Keep the same private control token in `.env` and set the test URL explicitly:
 
 ```sh
+docker compose --env-file infra/verification.env -p agentproof-verification up -d --build --wait
+docker exec agentproof-verification-postgres-1 createdb -U agentproof agentproof_test_localcheck
+export TEST_DATABASE_URL=postgresql://agentproof:agentproof@127.0.0.1:55433/agentproof_test_localcheck
+export TEST_TEMPORAL_ADDRESS=127.0.0.1:7234
+export E2E_BASE_URL=http://127.0.0.1:5174
+export JAEGER_QUERY_URL=http://127.0.0.1:16687
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4321
 make verify
 ```
+
+Choose an unused `agentproof_test_*` name for each full verification run if a
+previous test database has been modified. Keep Compose volumes for later replay;
+a normal `docker compose stop` is safe.
 
 This builds the API and frontend, runs Go tests and pytest, and runs Playwright
 against the real API and worker. Playwright starts Vite if needed.
