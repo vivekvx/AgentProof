@@ -222,7 +222,9 @@ async def test_independent_agent_conformance(dsn, tmp_path, monkeypatch):
     traceparent = f"00-{trace_id}-1234567890abcdef-01"
     profiles = tmp_path / "profiles"
     profiles.mkdir()
-    for name, ttl in (("independent-support", 90), ("independent-expiring", 3)):
+    # Session expiry starts when the worker creates the task, before the API
+    # can issue its credential. Leave enough room for loaded CI scheduling.
+    for name, ttl in (("independent-support", 90), ("independent-expiring", 8)):
         (profiles / f"{name}.v1.json").write_text(
             json.dumps(_profile(name, ttl), sort_keys=True, separators=(",", ":"))
         )
@@ -306,11 +308,20 @@ async def test_independent_agent_conformance(dsn, tmp_path, monkeypatch):
 
         trial_id = await _until(trial_ready)
 
+        last_issue = None
+
         def issue():
+            nonlocal last_issue
             code, value = call(f"/api/v2/external/sessions/{trial_id}", "POST")
+            last_issue = {"status": code, "body": value}
             return value if code == 201 else None
 
-        issued = await _until(issue)
+        try:
+            issued = await _until(issue)
+        except AssertionError as error:
+            raise AssertionError(
+                f"external session issuance timed out: {last_issue}"
+            ) from error
         credentials.append(issued["credential"])
         assert issued["task"]["run_id"] == evaluation_id
         assert issued["task"]["trial_id"] == trial_id
@@ -519,7 +530,11 @@ async def test_independent_agent_conformance(dsn, tmp_path, monkeypatch):
             assert missing["session_state"] == "expired"
             assert missing["result"]["failure_category"] == "infrastructure"
             expired, expired_result = await run_case(
-                "cs-001", "expire", "INDETERMINATE", expiring=True
+                "cs-001",
+                "expire",
+                "INDETERMINATE",
+                expiring=True,
+                extra={"sleep_seconds": 9},
             )
             assert expired["observations"][0]["status"] == 410
             assert expired_result["events"] == []
