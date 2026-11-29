@@ -19,7 +19,7 @@ of an agent's behavior before connecting it to real customer systems.
 - Paired evaluation comparisons, authorized evidence downloads, and offline verification and replay.
 - A single-tenant dashboard and execution stack on a trusted local machine.
 
-See the [proposed v0.1.0 release notes](RELEASE-NOTES.md) and
+See the [v0.1.0 release notes](RELEASE-NOTES.md) and
 [preview acceptance checklist](PLAN.md#v010-developer-preview-acceptance).
 
 ## Install locally
@@ -150,7 +150,7 @@ scenarios, tools, and evaluator used for a run.
 - Keep services on loopback and run only trusted processes on the host and Compose network. The local operator token and the dashboard proxy can access every local run. Keep session envelopes and evidence private.
 - The evaluator covers the published scenario and assertion sets. Results describe those cases and their recorded evidence. Replay reproduces the verdict from evidence, and model generation remains outside replay.
 - The preview uses a trusted single-tenant host and synthetic fixtures. Public hosting, production operations, and independent developer validation remain open.
-- The proposed preview scope omits the matched live Groq study. The documented workflow uses offline agents and requires no provider credentials.
+- The preview scope omits the matched live Groq study. The documented workflow uses offline agents and requires no provider credentials.
 
 For [full regression commands](REFERENCE.md#verify),
 [local operations](REFERENCE.md#local-operations-and-t18-boundaries), and the

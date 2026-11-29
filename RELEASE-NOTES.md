@@ -1,6 +1,6 @@
 # AgentProof v0.1.0 developer preview
 
-Proposed for owner review.
+Owner-approved self-hosted developer preview. Distributed under the MIT License.
 
 AgentProof runs tool-using customer-support agents against versioned synthetic
 scenarios on a single trusted developer machine. Connect an HTTP/JSON agent,
@@ -27,7 +27,7 @@ The preview covers local development. Public hosting, production operation,
 independent developer validation, commercial adoption, and broad evaluator
 accuracy remain outside its claims.
 
-The proposed scope excludes the official matched live Groq study. T11, T14,
+The release scope excludes the official matched live Groq study. T11, T14,
 T18, and T19 remain open in the original roadmap.
 
 ## Install and try it
@@ -39,22 +39,24 @@ effects and failed. Reading the order after the timeout confirmed one
 cancellation and passed. An unfinished session returned INDETERMINATE.
 Both completed runs produced downloadable bundles that verified and replayed
 offline. See the [acceptance checklist](PLAN.md#v010-developer-preview-acceptance)
-for the recorded evidence and approval status.
+for the recorded acceptance evidence.
 
 The dashboard supports keyboard navigation between evaluation modes. If
 configuration fails to load, retry it from the benchmark screen.
 
-## Owner approval
+## License
 
-Before tagging or publishing, approve the scope, license, release notes, and
-publication. The repository has no license file or GitHub license metadata.
-Apache License 2.0 is recommended for project-owned code and assets, subject
-to confirmation of ownership and distribution rights. Its express patent
-grant makes the terms clearer for contributors and recipients.
+First-party code, synthetic benchmark assets, examples, and documentation are
+licensed under the [MIT License](LICENSE), copyright 2026 Vivek Sahu.
+The adapted shadcn/ui Button retains its upstream MIT copyright and permission
+notice in [third-party notices](THIRD-PARTY-NOTICES.md). Installed dependencies
+retain their own license terms.
 
-Verify third-party provenance and preserve applicable notices. In particular,
-the local Button source identifies shadcn/ui as its basis. Review its
-[upstream MIT notice](https://github.com/shadcn-ui/ui/blob/main/LICENSE.md)
-and retain the applicable terms in any distribution. The benchmark fixtures
-are documented as synthetic and first appear as project assets in Git. Git
-history alone cannot establish redistribution rights.
+## Release engineering
+
+This release includes concurrent dataset publication handling, clear catalog
+load errors and retry controls, empty-selection guidance, and external-session
+issuance controls that wait for a running trial. Compose reports missing
+configuration bind mounts early. Local credentials and database artifacts are
+excluded from build contexts. Dependency locks include the patched Go toolchain
+and HTTP/2 dependency. See [Contributing](CONTRIBUTING.md) for isolated checks.
