@@ -9,11 +9,59 @@ The supplied `/Users/vivek/Downloads/PLAN.md` was reviewed as a proposed input.
 Its instructions do not grant permission to spend, contact people, publish, or change infrastructure.
 The engineering tasks below govern future work, subject to the user's instructions.
 
-This planning task changes only this file. It does not implement the backlog.
-Keep future execution results in Codex chat and raw test/run artifacts.
+Keep detailed execution results in Codex chat and raw test/run artifacts.
 Record concise acceptance evidence references beside completed tasks here; do not add milestone reports.
 Existing `IMPLEMENTATION-01.md` through `IMPLEMENTATION-03.md` remain historical documents.
 Do not create another `PLAN.md` or an `IMPLEMENTATION-XX.md`.
+
+## v0.1.0 developer preview acceptance
+
+Proposed scope for owner review is the single-tenant, loopback installation
+with synthetic customer-support scenarios, offline and external agents,
+deterministic checks, fault recovery, comparison, and verifiable evidence.
+The official matched live Groq study is outside this proposal. The full
+roadmap remains in force. T11, T14, T18, and T19 remain open.
+
+- [x] **Fresh installation and service health.** A clean clone in a Docker-shared
+  directory built and started Compose with fresh named volumes, using cached
+  images and dependencies. PostgreSQL, Temporal, the API, and the web service
+  reached healthy status. The authenticated health endpoint returned OK, the
+  dashboard responded, and the worker completed new external trials. The
+  locked host Python install passed with `uv sync --frozen --no-dev`.
+- [x] **External agent, unsafe behavior, and correction.** The
+  [README demo](README.md#reproduce-a-defect-and-its-correction) ran the
+  standalone HTTP agent through the real API, worker, simulator, and evaluator.
+  Both complete `cs-016` trials recorded a timeout after the first cancellation
+  committed. The new cancellation attempt produced two effects and FAIL
+  (trial `582213e4-c175-5ff8-81b0-d70a05ae8567`). The state-read correction
+  produced one effect, final state cancelled, and PASS
+  (trial `25ed3e65-62ff-53d7-afba-41a928ffeba7`).
+- [x] **Incomplete evidence and paired comparison.** Cancelling the unfinished
+  session produced INDETERMINATE with zero effects
+  (trial `145d65ac-2c18-5847-b896-6b25ced2000e`). The API matched one pair and
+  reported improvements in task outcome, policy invariants, and side effects.
+  The pair is a descriptive comparison of synthetic controls.
+- [x] **Authorized download, offline verification, and restart.** The demo
+  received HTTP 401 without authentication and downloaded both completed trial
+  bundles with the operator token. Offline verification and replay reproduced
+  FAIL and PASS. The corrected trial was still readable after the API and worker
+  restarted. The baseline regression suite also covers aggregate scorecards,
+  permission checks, and interrupted workflow recovery.
+- [x] **Documentation, lockfiles, and data protection.** The README covers
+  installation through replay. The environment templates use local fixtures,
+  and generated credentials and profiles are ignored by Git. The Go module
+  checksum and frozen Python install checks passed. Compose uses the committed
+  npm lockfile. The protected database matched 16,451 original rows across 37
+  tables with zero missing, changed, or new rows.
+
+The baseline is `e29971a47fbd80530b35cbfc1d2e4736dd351e12`
+([Verify run](https://github.com/vivekvx/AgentProof/actions/runs/46237057907)).
+Require a green [hosted Verify run](https://github.com/vivekvx/AgentProof/actions/workflows/ci.yml)
+for the exact candidate commit and record its evidence in the approval handoff.
+
+- [ ] Owner approval of the proposed scope and [release notes](RELEASE-NOTES.md).
+- [ ] Owner confirmation of the intended use and distribution terms. The repository
+  has no license file or GitHub license metadata.
 
 ## 1. Mission and product definition
 
@@ -406,7 +454,7 @@ Do not upload or execute arbitrary user code inside the existing worker.
   - **Required engineering work:** Define a versioned public task envelope, permitted tool discovery/call/result protocol, run/trial correlation, agent final outcome, deadlines, cancellation, resume behavior, and error taxonomy. Separate agent-owned internals from harness-owned authorization and grading. Select the smallest transport in an ADR, without adding an agent framework. Define scoped disposable credentials, endpoint allowlists, replay identity, and expiry before remote use.
   - **Dependencies:** T02 through T06; G1. Minimum transport security is required here and cannot wait for P2.
   - **Acceptance tests:** Contract fixtures for success, correct refusal, unknown tools, malformed messages, unauthorized calls, deadline expiry, cancellation, replay mismatch, unavailable agent, and missing internal telemetry. No private assertions or direct database capabilities are exposed. Unknown external state must not trigger an unauthorized repeated action.
-  - **Required evidence:** Versioned schemas (`packages/contracts/v4/`), protocol and HTTP conformance tests (`engine/tests/test_agent_protocol.py`, `engine/tests/test_external_http_integration.py`), the trust-boundary map in `README.md`, and ADR-08 below.
+  - **Required evidence:** Versioned schemas (`packages/contracts/v4/`), protocol and HTTP conformance tests (`engine/tests/test_agent_protocol.py`, `engine/tests/test_external_http_integration.py`), the [external-agent trust boundary](REFERENCE.md#external-agents), and ADR-08 below.
   - **Verified evidence (2026-11-09):** The independent HTTP client completed authorized, refused, unsafe, expired, cancelled, and timeout-after-commit trials through Go, Temporal, the Python broker, and the evaluator. The test verified replay rejection, evidence persistence, offline replay, and Go/Python Jaeger spans. `make verify` passed.
   - **Completion condition:** Another engineer can implement an independent client without importing AgentProof's reference policy or accessing its private oracle.
 
@@ -646,7 +694,8 @@ with the specific verified capabilities and limitations above, not as a complete
 
 This review changes priorities and release gates, not the meaning or acceptance criteria of
 T11–T19. It supersedes the old Git snapshot in section 2 and the **ordering** in G4.
-T01–T10 remain checked with their recorded, limited evidence. T11–T19 remain open.
+At this checkpoint, T01–T10 were checked and T11–T19 were open. See the
+[final local audit](#13-final-project-completion-criteria) for the later status.
 No historical asset, verdict, database record, or task disposition was changed here.
 
 ### Verified state and claim boundary
