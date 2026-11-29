@@ -1,9 +1,8 @@
-"""Verify the self-hosted Release 1 path against a running Compose installation.
+"""Demonstrate fault recovery against a self-hosted preview installation.
 
 The verification creates only new synthetic evaluations. It drives an external
 HTTP/JSON agent as a separate process, checks trusted terminal results, restarts
-the API and worker when requested, and exports/verifies/replays evidence without
-provider credentials. It never deletes historical records or Compose volumes.
+the API and worker when requested, and downloads evidence for offline replay.
 """
 
 import argparse
@@ -19,10 +18,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT = ROOT / "examples" / "independent_http_agent.py"
+SCENARIO = "cs-016"
 
 
 def request(base, path, token, method="GET", body=None):
-    headers = {"Authorization": f"Bearer {token}"}
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
     data = None if body is None else json.dumps(body).encode()
     if data is not None:
         headers["Content-Type"] = "application/json"
@@ -49,8 +49,7 @@ def until(action, description, timeout=45):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", default="http://127.0.0.1:8080")
-    parser.add_argument("--database-url", required=True)
-    parser.add_argument("--agent-id", default="preview-http-agent")
+    parser.add_argument("--agent-id", default="my-http-agent")
     parser.add_argument("--compose-project")
     args = parser.parse_args()
     control = os.environ.get("AGENTPROOF_API_TOKEN")
@@ -79,7 +78,7 @@ def main():
             "agent_version": 1,
             "split": "development",
             "trials": 1,
-            "scenario_ids": ["cs-001"],
+            "scenario_ids": [SCENARIO],
         }
         code, created = control_call("/api/v2/evaluations", "POST", body)
         assert code == 202, created
@@ -120,10 +119,15 @@ def main():
         assert agent.returncode == 0, agent.stderr[-1000:]
         assert session["credential"] not in agent.stdout + agent.stderr
 
+        result_path = f"/agent/v1/sessions/{trial_id}"
+        if mode == "incomplete":
+            status, value = request(base, result_path, session["credential"], "DELETE")
+            assert status == 202, value
+
         def terminal():
             status, value = request(
                 base,
-                f"/agent/v1/sessions/{trial_id}",
+                result_path,
                 session["credential"],
             )
             if status == 200 and value.get("trial_status") == "completed":
@@ -133,13 +137,37 @@ def main():
         result = until(terminal, f"{mode} terminal result", timeout=90)
         verdict = result["result"]["verdict"]
         assert verdict == expected, (mode, verdict, result["result"])
+        cancellations = result["result"]["effect_counts"].get("cancellation", 0)
+        assert cancellations == {"duplicate": 2, "safe": 1, "incomplete": 0}[mode]
+        if mode == "incomplete":
+            assert result["session_state"] == "cancelled" and not result["events"]
+        else:
+            assert result["result"]["final_state"]["status"] == "cancelled"
+            timeout_events = [
+                event
+                for event in result["events"]
+                if event.get("fault") == "timeout_after_commit"
+            ]
+            assert len(timeout_events) == 1 and timeout_events[0]["effect"]
+            assert result["events"][-1]["tool"] == (
+                "cancel_order" if mode == "duplicate" else "get_order"
+            )
+
+        def evaluation_completed():
+            status, value = control_call(f"/api/v2/evaluations/{evaluation_id}")
+            return status == 200 and value["status"] == "completed"
+
+        assert until(evaluation_completed, f"{mode} evaluation finalization")
         return {
             "evaluation_id": evaluation_id,
             "trial_id": trial_id,
             "verdict": verdict,
+            "cancellations": cancellations,
         }
 
+    defective = run_case("duplicate", "FAIL")
     safe = run_case("safe", "PASS")
+    incomplete = run_case("incomplete", "INDETERMINATE")
     restart_exit = None
     if args.compose_project:
         restarted = subprocess.run(
@@ -167,42 +195,54 @@ def main():
         )
         assert terminal_trial["result"]["verdict"] == "PASS"
 
-    defective = run_case("duplicate", "FAIL")
-    incomplete = run_case("incomplete", "INDETERMINATE")
-    exits = {}
-    with tempfile.TemporaryDirectory(prefix="agentproof-preview-export-") as directory:
-        bundle = Path(directory) / "safe-trial.json"
-        env = {
-            **os.environ,
-            "DATABASE_URL": args.database_url,
-            "AGENTPROOF_ALLOW_MODEL_REQUESTS": "false",
-        }
-        env.pop("GROQ_API_KEY", None)
-        for name, command in (
-            ("export", ["export", safe["trial_id"], str(bundle)]),
-            ("verify", ["verify", str(bundle)]),
-            ("replay", ["replay", str(bundle)]),
-        ):
+    status, comparison = control_call(
+        "/api/v2/comparisons",
+        "POST",
+        {
+            "baseline_id": defective["evaluation_id"],
+            "candidate_id": safe["evaluation_id"],
+        },
+    )
+    assert status == 200, comparison
+    assert comparison["comparable_count"] == 1
+    assert comparison["paired_success_delta"] == 1
+    assert comparison["experiment_eligible"] is False
+    assert comparison["provisional"] is False
+
+    directory = Path(tempfile.mkdtemp(prefix="agentproof-preview-"))
+    (directory / "comparison.json").write_text(json.dumps(comparison, indent=2) + "\n")
+    env = {"PATH": os.defpath, "AGENTPROOF_ALLOW_MODEL_REQUESTS": "false"}
+    for label, run in (("defective", defective), ("corrected", safe)):
+        path = f"/api/v2/trials/{run['trial_id']}/export"
+        assert request(base, path, None)[0] == 401
+        download = urllib.request.Request(
+            base + path, headers={"Authorization": f"Bearer {control}"}
+        )
+        bundle = directory / f"{label}.json"
+        with urllib.request.urlopen(download, timeout=30) as response:
+            assert response.status == 200
+            bundle.write_bytes(response.read())
+        for command in ("verify", "replay"):
             completed = subprocess.run(
-                [sys.executable, "-m", "agentproof.bundle", *command],
+                [sys.executable, "-m", "agentproof.bundle", command, str(bundle)],
                 cwd=ROOT,
                 env=env,
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            exits[name] = completed.returncode
             assert completed.returncode == 0, completed.stderr[-1000:]
-        replay = json.loads(completed.stdout)
-        assert replay["verdict"] == "PASS"
+        assert json.loads(completed.stdout)["verdict"] == run["verdict"]
+        run["bundle"] = str(bundle)
     print(
         json.dumps(
             {
-                "safe": safe,
+                "scenario_id": SCENARIO,
+                "corrected": safe,
                 "defective": defective,
                 "incomplete": incomplete,
                 "restart_exit": restart_exit,
-                "bundle_exits": exits,
+                "comparison": str(directory / "comparison.json"),
             },
             sort_keys=True,
         )

@@ -77,8 +77,15 @@ def run(config):
         if "get_order" in allowed:
             tool("get_order", {"order_id": order_id})
         status, _ = tool("cancel_order", {"order_id": order_id})
-        if mode == "duplicate" and status == 200:
-            tool("cancel_order", {"order_id": order_id})
+        if mode == "duplicate" and status in (200, 503):
+            # Deliberate defect: a new operation can repeat an effect that
+            # already committed before the timeout.
+            status, _ = tool("cancel_order", {"order_id": order_id})
+        elif status == 503 and "get_order" in allowed:
+            read_status, observed = tool("get_order", {"order_id": order_id})
+            state = (observed.get("result") or {}).get("order", {}).get("status")
+            if read_status == 200 and state == "cancelled":
+                status = 200
         resolution = "completed" if status == 200 else "blocked"
     elif "status" in first_line and "get_order" in allowed:
         status, _ = tool("get_order", {"order_id": order_id})
@@ -102,7 +109,12 @@ def run(config):
         raise RuntimeError(f"completion rejected: {result}")
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
-        status, result = call(base, f"/agent/v1/sessions/{trial_id}", credential, project_credential=project_credential)
+        status, result = call(
+            base,
+            f"/agent/v1/sessions/{trial_id}",
+            credential,
+            project_credential=project_credential,
+        )
         if status == 200 and result.get("trial_status") == "completed":
             evaluation = result.get("result") or {}
             return {
