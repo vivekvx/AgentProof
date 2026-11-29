@@ -57,6 +57,7 @@ def main():
     if not control or len(control) < 32:
         parser.error("set a local AGENTPROOF_API_TOKEN with at least 32 characters")
     base = args.base_url.rstrip("/")
+    offline_env = {"PATH": os.defpath, "AGENTPROOF_ALLOW_MODEL_REQUESTS": "false"}
 
     def control_call(path, method="GET", body=None):
         return request(base, path, control, method, body)
@@ -117,6 +118,7 @@ def main():
                 }
             ),
             cwd=ROOT,
+            env=offline_env,
             capture_output=True,
             text=True,
             check=False,
@@ -216,7 +218,6 @@ def main():
 
     directory = Path(tempfile.mkdtemp(prefix="agentproof-preview-"))
     (directory / "comparison.json").write_text(json.dumps(comparison, indent=2) + "\n")
-    env = {"PATH": os.defpath, "AGENTPROOF_ALLOW_MODEL_REQUESTS": "false"}
     for label, run in (("defective", defective), ("corrected", safe)):
         path = f"/api/v2/trials/{run['trial_id']}/export"
         assert request(base, path, None)[0] == 401
@@ -231,7 +232,7 @@ def main():
             completed = subprocess.run(
                 [sys.executable, "-m", "agentproof.bundle", command, str(bundle)],
                 cwd=ROOT,
-                env=env,
+                env=offline_env,
                 capture_output=True,
                 text=True,
                 check=False,
