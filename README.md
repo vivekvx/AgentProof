@@ -103,6 +103,16 @@ as `baseline_id` and the safe evaluation ID as `candidate_id` in
 side-effect assertion. This is an internal protocol demonstration, not an
 independent developer pilot or a model-quality comparison.
 
+```sh
+BASELINE_ID='<defective evaluation ID from verifier output>'
+CANDIDATE_ID='<safe evaluation ID from verifier output>'
+curl --fail --silent --show-error \
+  -H "Authorization: Bearer $AGENTPROOF_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"baseline_id\":\"$BASELINE_ID\",\"candidate_id\":\"$CANDIDATE_ID\"}" \
+  http://127.0.0.1:8080/api/v2/comparisons
+```
+
 ## Local hosted-authentication lifecycle test
 
 Release 2A passed its local acceptance tests. Public hosted deployment remains
@@ -336,7 +346,9 @@ Dataset and agent discovery use `GET /api/v2/datasets` and `GET /api/v2/agents`.
 Create an evaluation with:
 
 ```sh
-curl -sS -H 'Content-Type: application/json' \
+set -a; . ./.env; set +a
+curl -sS -H "Authorization: Bearer $AGENTPROOF_API_TOKEN" \
+  -H 'Content-Type: application/json' \
   -d '{"dataset_id":"customer-support","dataset_version":5,"agent_id":"support-safe","agent_version":1,"split":"development","trials":2,"scenario_ids":[]}' \
   http://127.0.0.1:8080/api/v2/evaluations
 ```
@@ -344,7 +356,8 @@ curl -sS -H 'Content-Type: application/json' \
 For one v6 interaction case, select `customer-support@6` in the dashboard or send:
 
 ```sh
-curl -sS -H 'Content-Type: application/json' \
+curl -sS -H "Authorization: Bearer $AGENTPROOF_API_TOKEN" \
+  -H 'Content-Type: application/json' \
   -d '{"schema_version":"3.0","dataset_id":"customer-support","dataset_version":6,"agent_id":"support-interaction-safe","agent_version":1,"split":"development","trials":1,"scenario_ids":["t07-001"]}' \
   http://127.0.0.1:8080/api/v2/evaluations
 ```
@@ -1069,10 +1082,13 @@ Temporal success and retry exhaustion, and the dashboard flow.
 To inspect a run without the dashboard:
 
 ```sh
-curl -sS -H 'Content-Type: application/json' \
+set -a; . ./.env; set +a
+curl -sS -H "Authorization: Bearer $AGENTPROOF_API_TOKEN" \
+  -H 'Content-Type: application/json' \
   -d '{"agent":"duplicate"}' http://127.0.0.1:8080/api/v1/runs
 # Use the returned id:
-curl -sS http://127.0.0.1:8080/api/v1/runs/RUN_ID
+curl -sS -H "Authorization: Bearer $AGENTPROOF_API_TOKEN" \
+  http://127.0.0.1:8080/api/v1/runs/RUN_ID
 ```
 
 ## Package boundaries
