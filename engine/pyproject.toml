@@ -1,6 +1,7 @@
 [project]
 name = "agentproof-engine"
 version = "0.1.0"
+license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
   "pydantic>=2.12,<3", "pydantic-ai-slim[openai]>=1.107.9,<2",

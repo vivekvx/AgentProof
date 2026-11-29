@@ -158,3 +158,9 @@ For [full regression commands](REFERENCE.md#verify),
 see the technical reference.
 
 See [Contributing](CONTRIBUTING.md) for test setup and bug reports.
+
+## License
+
+AgentProof first-party code, synthetic benchmark assets, examples, and
+documentation are available under the [MIT License](LICENSE). Third-party
+material retains its own terms; see [third-party notices](THIRD-PARTY-NOTICES.md).
