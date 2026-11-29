@@ -156,3 +156,5 @@ For [full regression commands](REFERENCE.md#verify),
 [local operations](REFERENCE.md#local-operations-and-t18-boundaries), and the
 [independent developer pilot](REFERENCE.md#independent-developer-pilot-procedure),
 see the technical reference.
+
+See [Contributing](CONTRIBUTING.md) for test setup and bug reports.
