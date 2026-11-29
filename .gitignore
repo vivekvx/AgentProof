@@ -15,6 +15,10 @@ test-results/
 *.db
 *.sqlite
 *.dump
+*.pem
+*.key
+*.p12
+*.pfx
 *.egg-info/
 .DS_Store
 *.tsbuildinfo

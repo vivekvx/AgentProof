@@ -7,7 +7,16 @@
 **/dist
 **/*.egg-info
 **/*.tsbuildinfo
-.env
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.dump
+**/*.db
+**/*.sqlite
 playwright-report
 test-results
 server
