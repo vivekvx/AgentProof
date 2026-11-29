@@ -574,14 +574,17 @@ export function BenchmarkPanel({ hosted, projectId, csrfToken, projectKey }: {ho
             ))}
           </details>
           <p className="hint">
-            {(chosen.length || available.length) * trials} isolated trials ·
-            selected model configuration
+            {ds && available.length === 0
+              ? "This dataset has no scenarios in the selected split. Select another split."
+              : `${(chosen.length || available.length) * trials} isolated trials · selected agent configuration`}
           </p>
           <Button
             onClick={start}
             disabled={
               starting ||
               !ds ||
+              available.length === 0 ||
+              !compatibleAgents.some((candidate) => candidate.id === agent) ||
               !Number.isInteger(trials) ||
               trials < 1 ||
               trials > 5

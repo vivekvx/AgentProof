@@ -35,6 +35,10 @@ test("published interaction dataset shows trusted reply and result", async ({ pa
   await expect(page.getByLabel("Dataset version").locator('option[value="customer-support@6"]')).toHaveCount(1);
   await page.getByLabel("Dataset version").selectOption("customer-support@6", { timeout: 5000 });
   await expect(page.getByLabel("Agent configuration")).toHaveValue("support-interaction-safe");
+  await page.getByLabel("Scenario split").selectOption("held-out");
+  await expect(page.getByText("This dataset has no scenarios in the selected split.", { exact: false })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Run benchmark" })).toBeDisabled();
+  await page.getByLabel("Scenario split").selectOption("development");
   await page.locator(".scenario-selection summary").click();
   await expect(page.getByText(/t07-001/)).toBeVisible();
   await page.getByRole("button", { name: "Run benchmark", exact: true }).click();
