@@ -16,6 +16,7 @@ CMD ["/api"]
 FROM python:3.13-slim-bookworm AS worker
 COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
+COPY LICENSE THIRD-PARTY-NOTICES.md ./
 COPY engine/pyproject.toml engine/uv.lock ./engine/
 COPY engine/agentproof ./engine/agentproof
 COPY go.mod go.sum package.json package-lock.json Dockerfile.dev .dockerignore Makefile ./
@@ -35,6 +36,7 @@ CMD ["/api"]
 
 FROM node AS web
 WORKDIR /app
+COPY LICENSE THIRD-PARTY-NOTICES.md ./
 COPY package.json package-lock.json ./
 COPY apps/web/package.json ./apps/web/
 RUN --mount=type=cache,target=/root/.npm npm ci

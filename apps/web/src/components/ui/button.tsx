@@ -21,7 +21,8 @@ export interface ButtonProps
     VariantProps<typeof buttonVariants> {
   asChild?: boolean;
 }
-// Local shadcn/ui component. Keep source in the application for customization.
+// Adapted from shadcn/ui, Copyright (c) 2023 shadcn (MIT).
+// See THIRD-PARTY-NOTICES.md. Keep source here for customization.
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
   ({ className, variant, asChild = false, ...props }, ref) => {
     const Comp = asChild ? Slot : "button";
