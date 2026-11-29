@@ -58,6 +58,11 @@ The response should contain `"status":"ok"`. Use `docker compose stop` and
 `docker compose up -d --wait` to stop and resume the stack with its data.
 Avoid volume-removal commands. Keep `.env` private.
 
+If Docker reports a missing bind source under `infra/`, confirm the checkout
+contains that file and the active Docker context can see the checkout path.
+With Colima, move the checkout to a directory shared with the VM and try
+again. If a loopback port is in use, use the isolated port configuration above.
+
 ## Connect an agent
 
 The example profile registers **My independent HTTP agent**. For your own
