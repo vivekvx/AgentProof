@@ -1,5 +1,22 @@
 import { test, expect } from "@playwright/test";
 
+test("recovers configuration after an empty API error", async ({ page }) => {
+  let unavailable = true;
+  await page.route("**/api/v2/datasets", async (route) => {
+    if (unavailable) await route.fulfill({ status: 503, body: "" });
+    else await route.continue();
+  });
+  await page.goto("/");
+  await page.getByRole("tab", { name: "Benchmarks", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("Request failed (HTTP 503)");
+  await expect(page.getByLabel("Dataset version")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Run benchmark" })).toBeDisabled();
+  unavailable = false;
+  await page.getByRole("button", { name: "Retry loading configuration" }).click();
+  await expect(page.getByLabel("Dataset version")).toHaveValue("customer-support@5");
+  await expect(page.getByRole("button", { name: "Run benchmark" })).toBeEnabled();
+});
+
 test("published interaction dataset shows trusted reply and result", async ({ page }) => {
   test.setTimeout(90000);
   await page.goto("/");

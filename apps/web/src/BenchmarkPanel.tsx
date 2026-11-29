@@ -264,9 +264,11 @@ export function BenchmarkPanel({ hosted, projectId, csrfToken, projectKey }: {ho
   };
   async function api<T>(path: string, init?: RequestInit): Promise<T> {
     const response = await fetch("/api/v2" + path, {...init, headers: headers(path, init), cache: "no-store"});
-    const value = await response.json();
-    if (!response.ok) throw new Error(value.error || `Request failed (${response.status})`);
-    return value;
+    if (!response.ok) {
+      const problem: { error?: string } | null = await response.json().catch(() => null);
+      throw new Error(problem?.error || `Request failed (HTTP ${response.status})`);
+    }
+    return response.json();
   }
   async function downloadBundle(kind: "trial" | "evaluation", id: string) {
     setError("");
@@ -281,6 +283,8 @@ export function BenchmarkPanel({ hosted, projectId, csrfToken, projectKey }: {ho
   }
   const [datasets, setDatasets] = useState<Dataset[]>([]),
     [agents, setAgents] = useState<Agent[]>([]),
+    [catalogAttempt, setCatalogAttempt] = useState(0),
+    [catalogError, setCatalogError] = useState(""),
     [dataset, setDataset] = useState("customer-support@5"),
     [agent, setAgent] = useState("support-safe"),
     [split, setSplit] = useState("development"),
@@ -301,6 +305,7 @@ export function BenchmarkPanel({ hosted, projectId, csrfToken, projectKey }: {ho
     [issuingSession, setIssuingSession] = useState("");
   useEffect(() => {
     let active = true;
+    setCatalogError("");
     void Promise.all([api<Dataset[]>("/datasets"), api<Agent[]>("/agents")])
       .then(([d, a]) => {
         if (active) {
@@ -309,12 +314,12 @@ export function BenchmarkPanel({ hosted, projectId, csrfToken, projectKey }: {ho
         }
       })
       .catch((e) => {
-        if (active) setError(String(e));
+        if (active) setCatalogError(e instanceof Error ? e.message : String(e));
       });
     return () => {
       active = false;
     };
-  }, [projectId]);
+  }, [projectId, catalogAttempt]);
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout>;
@@ -468,10 +473,21 @@ export function BenchmarkPanel({ hosted, projectId, csrfToken, projectKey }: {ho
         <section className="panel scenario">
           <div className="section-label">BENCHMARK CONFIGURATION</div>
           <h2>Customer support</h2>
+          {catalogError ? (
+            <div>
+              <p className="error" role="alert">Could not load benchmark configuration. {catalogError}</p>
+              <button type="button" onClick={() => setCatalogAttempt((attempt) => attempt + 1)}>
+                Retry loading configuration
+              </button>
+            </div>
+          ) : datasets.length === 0 ? (
+            <p role="status">Loading benchmark configuration…</p>
+          ) : null}
           <label htmlFor="dataset">Dataset version</label>
           <select
             id="dataset"
             value={dataset}
+            disabled={datasets.length === 0}
             onChange={(e) => {
               setDataset(e.target.value);
               setAgent(e.target.value.endsWith("@6") ? "support-interaction-safe" : "support-safe");
@@ -488,6 +504,7 @@ export function BenchmarkPanel({ hosted, projectId, csrfToken, projectKey }: {ho
           <select
             id="benchmark-agent"
             value={agent}
+            disabled={compatibleAgents.length === 0}
             onChange={(e) => setAgent(e.target.value)}
           >
             {compatibleAgents.map((a) => (
