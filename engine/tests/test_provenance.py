@@ -33,6 +33,23 @@ async def test_new_result_is_bound_and_replays_without_profile(
     assert bundle.load(path) == data
 
 
+async def test_suffixed_test_database_keeps_provenance_immutable_until_cleanup(
+    benchmark_factory, dsn
+):
+    _, ids, _ = benchmark_factory(ids=["cs-001"], version=5)
+    await execute_trial(ids[0], dsn)
+    with (
+        connect(dsn) as conn,
+        pytest.raises(Exception, match="immutable execution provenance"),
+        conn.transaction(),
+    ):
+        conn.execute(
+            "DELETE FROM benchmark_execution_provenance WHERE trial_id=%s",
+            (ids[0],),
+        )
+    # benchmark_factory tears down this synthetic row using the test-only flag.
+
+
 @pytest.mark.parametrize("failure", [None, "cancelled"])
 async def test_parent_evaluation_result_has_immutable_binding(
     benchmark_factory, dsn, failure
