@@ -4,6 +4,11 @@ import { Button } from "./components/ui/button";
 import "./benchmark.css";
 
 type Verdict = "PASS" | "FAIL" | "INDETERMINATE";
+class BenchmarkRequestError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
 type Scenario = { id: string; title: string; split: string; category: string };
 type Dataset = {
   id: string;
@@ -266,7 +271,7 @@ export function BenchmarkPanel({ hosted, projectId, csrfToken, projectKey }: {ho
     const response = await fetch("/api/v2" + path, {...init, headers: headers(path, init), cache: "no-store"});
     if (!response.ok) {
       const problem: { error?: string } | null = await response.json().catch(() => null);
-      throw new Error(problem?.error || `Request failed (HTTP ${response.status})`);
+      throw new BenchmarkRequestError(response.status, problem?.error || `Request failed (HTTP ${response.status})`);
     }
     return response.json();
   }
@@ -430,13 +435,16 @@ export function BenchmarkPanel({ hosted, projectId, csrfToken, projectKey }: {ho
   }
   async function issueExternalSession(id: string) {
     setIssuingSession(id);
+    setExternalSession(null);
     setError("");
     try {
       setExternalSession(
         await api<ExternalSession>(`/external/sessions/${id}`, { method: "POST" }),
       );
     } catch (e) {
-      setError(String(e));
+      setError(e instanceof BenchmarkRequestError && e.status === 409
+        ? "The worker is still opening this trial session. Wait for progress, then select Issue session again."
+        : String(e));
     } finally {
       setIssuingSession("");
     }
@@ -842,6 +850,8 @@ export function BenchmarkPanel({ hosted, projectId, csrfToken, projectKey }: {ho
                             <td>
                               {t.result ? (
                                 <span className="hint">Terminal</span>
+                              ) : t.status !== "running" ? (
+                                <span className="hint">Waiting for worker</span>
                               ) : (
                                 <button
                                   className="inspect-button"

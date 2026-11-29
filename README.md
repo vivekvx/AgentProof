@@ -80,7 +80,7 @@ See the [external-agent protocol](REFERENCE.md#external-agents) and
 ## Run an evaluation
 
 1. In **Benchmarks**, choose customer-support dataset v5, **My independent HTTP agent**, and the development split. Select only `cs-016` and run one trial.
-2. When **Issue session** appears in the trial table, select it and save the JSON envelope to a private file outside the checkout.
+2. Wait for the worker to start the trial. In the trial table, select **Issue session** and save the JSON envelope to a private file outside the checkout. If the worker is still opening the session, wait for progress and try **Issue session** again.
 3. Run your agent with that envelope. For the included example, use Python 3.12 or newer:
 
    ```sh

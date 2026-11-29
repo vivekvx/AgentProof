@@ -352,7 +352,7 @@ test("external agent configuration issues a scoped session envelope", async ({ p
     id: "external-evaluation", status: "running", created_at: "2026-11-13T00:00:00Z",
     manifest: { agent: external, dataset: { id: "customer-support", version: 5, sha256: "dataset" }, split: "development", trials: 1, scenario_ids: ["cs-001"] },
     metrics: null,
-    trials: [{ id: "external-trial", scenario_id: "cs-001", trial_index: 1, status: "running", result: null }],
+    trials: [{ id: "external-trial", scenario_id: "cs-001", trial_index: 1, status: "queued", result: null }],
   };
   await page.route("**/api/v2/datasets", async (route) => route.fulfill({ json: dataset }));
   await page.route("**/api/v2/agents", async (route) => route.fulfill({ json: [external] }));
@@ -361,19 +361,33 @@ test("external agent configuration issues a scoped session envelope", async ({ p
     else await route.fulfill({ json: [evaluation] });
   });
   await page.route("**/api/v2/evaluations/external-evaluation", async (route) => route.fulfill({ json: evaluation }));
-  await page.route("**/api/v2/external/sessions/external-trial", async (route) => route.fulfill({
-    status: 201,
-    json: {
-      credential: "trial-only-credential",
-      task: { trial_id: "external-trial", run_id: evaluation.id, scenario_id: "cs-001", deadline_unix_ms: 1, request: "Cancel order", tools: [] },
-    },
-  }));
+  let opening = true;
+  await page.route("**/api/v2/external/sessions/external-trial", async (route) => {
+    if (opening) {
+      await route.fulfill({ status: 409, json: { error: "external session is not ready" } });
+      return;
+    }
+    await route.fulfill({
+      status: 201,
+      json: {
+        credential: "trial-only-credential",
+        task: { trial_id: "external-trial", run_id: evaluation.id, scenario_id: "cs-001", deadline_unix_ms: 1, request: "Cancel order", tools: [] },
+      },
+    });
+  });
   await page.goto("/");
   await page.getByRole("tab", { name: "Benchmarks", exact: true }).click();
   await page.getByLabel("Agent configuration").selectOption(external.id);
   await expect(page.getByText("Independent agent selected")).toBeVisible();
   await page.getByRole("button", { name: "Run benchmark", exact: true }).click();
-  await page.getByRole("button", { name: "Issue session", exact: true }).click();
+  const issue = page.getByRole("button", { name: "Issue session", exact: true });
+  await expect(page.getByText("Waiting for worker")).toBeVisible();
+  await expect(issue).toHaveCount(0);
+  evaluation.trials[0].status = "running";
+  await issue.click();
+  await expect(page.getByRole("alert")).toContainText("The worker is still opening this trial session.");
+  opening = false;
+  await issue.click();
   await expect(page.getByTestId("external-session-envelope")).toContainText("trial-only-credential");
   await expect(page.getByText("AgentProof does not accept the agent's claimed verdict.")).toBeVisible();
 });
