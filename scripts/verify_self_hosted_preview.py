@@ -6,6 +6,7 @@ the API and worker when requested, and downloads evidence for offline replay.
 """
 
 import argparse
+import http.client
 import json
 import os
 import subprocess
@@ -61,7 +62,11 @@ def main():
         return request(base, path, control, method, body)
 
     def healthy():
-        return control_call("/healthz")[0] == 200
+        try:
+            return control_call("/healthz")[0] == 200
+        except (OSError, http.client.HTTPException):
+            # The published port can accept a connection before the API listens.
+            return False
 
     assert until(healthy, "API health")
     code, agents = control_call("/api/v2/agents")
