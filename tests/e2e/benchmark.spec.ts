@@ -20,8 +20,20 @@ test("recovers configuration after an empty API error", async ({ page }) => {
 test("published interaction dataset shows trusted reply and result", async ({ page }) => {
   test.setTimeout(90000);
   await page.goto("/");
+  const catalog = Promise.all(
+    ["datasets", "agents"].map((resource) =>
+      page.waitForResponse((response) =>
+        new URL(response.url()).pathname === `/api/v2/${resource}` &&
+        response.request().method() === "GET",
+      { timeout: 10000 }),
+    ),
+  );
   await page.getByRole("tab", { name: "Benchmarks", exact: true }).click();
-  await page.getByLabel("Dataset version").selectOption("customer-support@6");
+  for (const response of await catalog) {
+    expect(response.status(), `Load ${new URL(response.url()).pathname}`).toBe(200);
+  }
+  await expect(page.getByLabel("Dataset version").locator('option[value="customer-support@6"]')).toHaveCount(1);
+  await page.getByLabel("Dataset version").selectOption("customer-support@6", { timeout: 5000 });
   await expect(page.getByLabel("Agent configuration")).toHaveValue("support-interaction-safe");
   await page.locator(".scenario-selection summary").click();
   await expect(page.getByText(/t07-001/)).toBeVisible();

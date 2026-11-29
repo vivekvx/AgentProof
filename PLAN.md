@@ -59,6 +59,15 @@ The baseline is `e29971a47fbd80530b35cbfc1d2e4736dd351e12`
 Require a green [hosted Verify run](https://github.com/vivekvx/AgentProof/actions/workflows/ci.yml)
 for the exact candidate commit and record its evidence in the approval handoff.
 
+The first hosted attempt for `1859ddf` reached Playwright, then the published
+interaction test hit its 90-second test budget. PostgreSQL logged a duplicate
+dataset checksum during the browser phase. The job retained service logs but
+lost the trace and browser error context with the removed test container.
+The exact browser action and API response for that failure are unresolved.
+The unchanged second attempt passed. The browser check now asserts both catalog
+responses before selecting a dataset, so a catalog error names the route and
+HTTP status.
+
 - [ ] Owner approval of the proposed scope and [release notes](RELEASE-NOTES.md).
 - [ ] Owner confirmation of the intended use and distribution terms. The repository
   has no license file or GitHub license metadata.
