@@ -380,6 +380,7 @@ export function BenchmarkPanel({ hosted, projectId, csrfToken, projectKey }: {ho
       : 0,
     completed = evaluation?.trials.filter((t) => t.result).length ?? 0;
   function selectEvaluation(id: string) {
+    if (id === selected) return;
     setSelected(id);
     setEvaluation(null);
     setDetail(null);

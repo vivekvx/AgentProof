@@ -41,6 +41,9 @@ test("v7 scenario results and scorecard agree in dashboard and API", async ({ pa
   await page.getByRole("button", { name: "Inspect t07-007 trial 1" }).click();
   await expect(page.getByTestId("assertion-evidence")).toContainText("24 Market Street");
   await expect(page.getByTestId("assertion-evidence")).toContainText("600");
+  await page.locator(".history").getByRole("button").filter({ hasText: id.slice(0, 8) }).click();
+  await expect(page.getByTestId("benchmark-status")).toHaveText("completed");
+  await expect(page.getByTestId("assertion-evidence")).toContainText("600");
 });
 
 test("run repeated benchmark trials, inspect evidence, and compare agent versions", async ({
