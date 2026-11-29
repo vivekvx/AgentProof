@@ -16,10 +16,10 @@ Do not create another `PLAN.md` or an `IMPLEMENTATION-XX.md`.
 
 ## v0.1.0 developer preview acceptance
 
-Proposed scope for owner review is the single-tenant, loopback installation
+The owner-approved scope (2026-11-29) is the single-tenant, loopback installation
 with synthetic customer-support scenarios, offline and external agents,
 deterministic checks, fault recovery, comparison, and verifiable evidence.
-The official matched live Groq study is outside this proposal. The full
+The official matched live Groq study is outside this release. The full
 roadmap remains in force. T11, T14, T18, and T19 remain open.
 
 - [x] **Fresh installation and service health.** A clean clone in a Docker-shared
@@ -57,7 +57,7 @@ roadmap remains in force. T11, T14, T18, and T19 remain open.
 The baseline is `e29971a47fbd80530b35cbfc1d2e4736dd351e12`
 ([Verify run](https://github.com/vivekvx/AgentProof/actions/runs/46237057907)).
 Require a green [hosted Verify run](https://github.com/vivekvx/AgentProof/actions/workflows/ci.yml)
-for the exact candidate commit and record its evidence in the approval handoff.
+for the exact candidate commit and record its evidence in the publication report.
 
 The first hosted attempt for `1859ddf` reached Playwright, then the published
 interaction test hit its 90-second test budget. PostgreSQL logged a duplicate
@@ -68,9 +68,27 @@ The unchanged second attempt passed. The browser check now asserts both catalog
 responses before selecting a dataset, so a catalog error names the route and
 HTTP status.
 
-- [ ] Owner approval of the proposed scope and [release notes](RELEASE-NOTES.md).
-- [ ] Owner confirmation of the intended use and distribution terms. The repository
-  has no license file or GitHub license metadata.
+- [x] **Owner authorization.** The owner explicitly approved v0.1.0, this reduced
+  scope, consistent [release notes](RELEASE-NOTES.md), MIT licensing, necessary
+  corrections, commits and pushes, the annotated tag, and GitHub prerelease
+  publication. The original roadmap acceptance criteria remain unchanged.
+- [x] **Distribution terms.** [MIT](LICENSE) applies to first-party material.
+  The repository history identifies `vivekvx` (Vivek Sahu) as the author in
+  2026. Synthetic fixtures and external-agent examples originate in this
+  repository. The identified adapted shadcn/ui Button retains the upstream
+  copyright and full MIT terms in [third-party notices](THIRD-PARTY-NOTICES.md).
+  Separately installed dependencies retain their own licenses. The review
+  found no concrete conflicting ownership or redistribution evidence.
+- [x] **Completed functional release gate.** Candidate `88f19b0` passed local
+  `make verify` and [hosted Verify](https://github.com/vivekvx/AgentProof/actions/runs/46262356868):
+  831 Python tests, 11 Playwright tests, two Node proxy tests, four Go packages,
+  static checks, contracts, and builds. A separate noncached Go run passed 77
+  tests; the opt-in authenticated lifecycle passed separately with the race
+  detector. The real timeout demo, browser integration, comparison, authorized
+  export, and offline replay passed on that candidate. Licensing and release
+  documentation corrections must pass `make verify` and hosted verification
+  on their exact final commit before tagging. Those final run links belong in
+  the publication report, avoiding a self-referential verification commit.
 
 ## 1. Mission and product definition
 
