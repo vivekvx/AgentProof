@@ -2,15 +2,75 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/vivekvx/AgentProof/db"
+	"github.com/vivekvx/AgentProof/packages/contracts"
 )
+
+func TestConcurrentDatasetPublicationPreservesIdentity(t *testing.T) {
+	dsn := os.Getenv("TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("Set TEST_DATABASE_URL")
+	}
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if err := db.Migrate(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+
+	server := &Server{Pool: pool}
+	ref := contracts.Reference{ID: "publication-test-" + uuid.NewString(), Version: 1}
+	ref.Content, err = json.Marshal(map[string]string{"id": ref.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref.SHA256 = fmt.Sprintf("%x", sha256.Sum256(ref.Content))
+
+	const callers = 12
+	start := make(chan struct{})
+	results := make(chan error, callers)
+	for range callers {
+		go func() {
+			<-start
+			results <- server.publishDataset(ctx, ref)
+		}()
+	}
+	close(start)
+	for range callers {
+		if err := <-results; err != nil {
+			t.Errorf("concurrent publication returned %v", err)
+		}
+	}
+
+	alias := ref
+	alias.ID += "-alias"
+	if err := server.publishDataset(ctx, alias); !errors.Is(err, errDatasetConflict) {
+		t.Errorf("publication under a second identity returned %v", err)
+	}
+	changed := ref
+	changed.Content = json.RawMessage(`{"unexpected":"changed publication"}`)
+	changed.SHA256 = fmt.Sprintf("%x", sha256.Sum256(changed.Content))
+	if err := server.publishDataset(ctx, changed); !errors.Is(err, errDatasetConflict) {
+		t.Errorf("publication of new bytes under the same identity returned %v", err)
+	}
+	if err := server.publishDataset(ctx, ref); err != nil {
+		t.Fatalf("original publication became unreadable: %v", err)
+	}
+}
 
 func TestInteractionPublicationAndSelection(t *testing.T) {
 	ref7, data7, err7 := builtinDataset(7)

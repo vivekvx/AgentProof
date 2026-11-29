@@ -138,12 +138,18 @@ func builtinDataset(versions ...int) (contracts.Reference, datasetAsset, error) 
 var errDatasetConflict = errors.New("published dataset version has changed; publish a new version")
 
 func (s *Server) publishDataset(ctx context.Context, ref contracts.Reference) error {
-	_, err := s.Pool.Exec(ctx, "INSERT INTO benchmark_datasets(id,version,sha256,content) VALUES($1,$2,$3,$4) ON CONFLICT(id,version) DO NOTHING", ref.ID, ref.Version, ref.SHA256, ref.Content)
+	// A concurrent insert can collide on either the version or checksum index.
+	// After either conflict, verify that the installed identity owns the checksum.
+	_, err := s.Pool.Exec(ctx, "INSERT INTO benchmark_datasets(id,version,sha256,content) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING", ref.ID, ref.Version, ref.SHA256, ref.Content)
 	if err != nil {
 		return err
 	}
 	var hash string
-	if err = s.Pool.QueryRow(ctx, "SELECT sha256 FROM benchmark_datasets WHERE id=$1 AND version=$2", ref.ID, ref.Version).Scan(&hash); err != nil {
+	err = s.Pool.QueryRow(ctx, "SELECT sha256 FROM benchmark_datasets WHERE id=$1 AND version=$2", ref.ID, ref.Version).Scan(&hash)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errDatasetConflict
+	}
+	if err != nil {
 		return err
 	}
 	if hash != ref.SHA256 {
